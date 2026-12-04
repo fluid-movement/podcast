@@ -10,6 +10,8 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
+
 from test_machine_interface import LESSON, SCRIPT, _mock_models, project, runner  # noqa: F401
 
 from podcasts import jobs as jobs_mod
@@ -140,3 +142,24 @@ def test_stale_lock_taken_over(project):
     (locks / "lessons__s__01-a.md.lock").write_text(json.dumps({"job": "old", "pid": 2**22 + 12345}))
     assert not jobs_mod.is_alive(2**22 + 12345)
     assert _run(project, "render", str(lesson)).returncode == 0
+
+
+@pytest.mark.parametrize("extra", [[], ["--progress-json"]])
+def test_render_survives_closed_pipes(project, extra):
+    lesson = _lesson(project)
+    proc = subprocess.Popen([sys.executable, FAKE, "render", str(lesson), *extra], cwd=project, env=_env("0.3"),
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    job = _running_job()
+    proc.stdout.close()  # the viewer goes away, e.g. the TUI quits
+    proc.stderr.close()
+    assert proc.wait(timeout=30) == 0
+    final = next(j for j in _jobs() if j["id"] == job["id"])
+    assert final["state"] == "done", final
+
+
+def test_render_survives_sighup(project):
+    lesson = _lesson(project)
+    proc = _spawn(project, lesson, sleep="0.3")
+    _running_job()
+    proc.send_signal(signal.SIGHUP)  # the terminal closes
+    assert proc.wait(timeout=30) == 0

@@ -133,6 +133,45 @@ def _stdout_to_stderr():
         os.close(saved)
 
 
+class _Tolerant:
+    """A stream that survives its reader going away.
+
+    A render outlives whoever started it (the TUI quits, a terminal or an agent's shell closes):
+    on a broken pipe the underlying file descriptor is pointed at /dev/null, so later writes,
+    including native ones and the final flush at exit, go nowhere instead of killing the job.
+    """
+
+    def __init__(self, stream):
+        self._s = stream
+
+    def _drop(self) -> None:
+        try:
+            fd = self._s.fileno()
+        except (AttributeError, OSError, ValueError):
+            fd = None
+        null = open(os.devnull, "w")
+        if fd is not None:
+            os.dup2(null.fileno(), fd)
+        else:
+            self._s = null
+
+    def write(self, data):
+        try:
+            return self._s.write(data)
+        except (BrokenPipeError, OSError, ValueError):
+            self._drop()
+            return len(data)
+
+    def flush(self):
+        try:
+            self._s.flush()
+        except (BrokenPipeError, OSError, ValueError):
+            self._drop()
+
+    def __getattr__(self, name):
+        return getattr(self._s, name)
+
+
 @app.command()
 def render(paths: Paths = None,
            force: Annotated[bool, typer.Option(help="Re-assemble even if up to date")] = False,
@@ -164,13 +203,15 @@ def render(paths: Paths = None,
 
     try:
         signal.signal(signal.SIGTERM, on_term)
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)  # keep rendering when the terminal closes
     except ValueError:  # not the main thread
         pass
+    sys.stdout, sys.stderr = _Tolerant(sys.stdout), _Tolerant(sys.stderr)
 
     state = "failed"
     try:
         with contextlib.ExitStack() as stack:
-            events_out = stack.enter_context(_stdout_to_stderr()) if progress_json else sys.stdout
+            events_out = _Tolerant(stack.enter_context(_stdout_to_stderr())) if progress_json else sys.stdout
 
             def emit(event: str, **fields) -> None:
                 job.event(event, **fields)
@@ -202,7 +243,7 @@ def render(paths: Paths = None,
                     failed += 1
                     job.log(f"[{lesson.slug}] failed: {e}")
                     emit("error", lesson=lesson.slug, message=str(e))
-                    typer.secho(f"[{lesson.slug}] failed: {e}", fg="red", err=True)
+                    print(f"[{lesson.slug}] failed: {e}", file=sys.stderr, flush=True)
         state = "failed" if failed else "done"
     finally:
         job.finish(state)
