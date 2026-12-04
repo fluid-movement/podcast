@@ -81,7 +81,14 @@ MODELS = {
     "voxcpm2": ("mlx-community/VoxCPM2-bf16", lambda m: designed()),
     "chatterbox": (
         "mlx-community/Chatterbox-TTS-fp16",
-        lambda m: [("default", {}), ("default_expressive", {"exaggeration": 0.7})],
+        # This MLX build ships no default voice: clone the project's reference voice instead.
+        lambda m: [
+            ("cloned_lecturer_male", {"ref_audio": str(ROOT / "voices/lecturer_male.wav"),
+                                      "ref_text": (ROOT / "voices/lecturer_male.txt").read_text().strip()}),
+            ("cloned_lecturer_male_expressive", {"ref_audio": str(ROOT / "voices/lecturer_male.wav"),
+                                                 "ref_text": (ROOT / "voices/lecturer_male.txt").read_text().strip(),
+                                                 "exaggeration": 0.7}),
+        ],
     ),
     "chatterbox-turbo": ("mlx-community/Chatterbox-Turbo-TTS-fp16", lambda m: [("default", {})]),
     "higgs-audio-v3": (
