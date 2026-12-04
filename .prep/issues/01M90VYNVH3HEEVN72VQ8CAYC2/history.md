@@ -1,0 +1,1 @@
+- 2026-12-04T15:50:09Z claude-code: Check pass: set tts.temperature=abc exits 1, file byte-identical (test); out-of-range temperature/max_wer/pause/retries reported with key names (parametrized tests); 17 tests pass; lesson 1 still passes check.

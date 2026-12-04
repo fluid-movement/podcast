@@ -49,6 +49,20 @@ def designed(extra=None):
     return [(name, {"instruct": desc, **(extra or {})}) for name, desc in DESIGNED.items()]
 
 
+# Variations of the preferred lecturer_male voice, aimed at more expressive delivery (voice tuning).
+LECTURER_VARIANTS = {
+    "lm_base": DESIGNED["lecturer_male"],
+    "lm_expressive": "A calm, warm American man in his forties, a university lecturer who loves his subject. "
+    "Clear, friendly voice with lively, varied intonation; he stresses key technical terms and slows down "
+    "slightly for important points.",
+    "lm_storyteller": "A warm, engaging American man in his forties who explains technical ideas like a great "
+    "storyteller: natural rhythm, expressive emphasis, brief pauses before key ideas, a hint of enthusiasm.",
+    "lm_mentor": "A relaxed, confident American senior engineer in his forties mentoring a colleague one on one. "
+    "Conversational and warm, emphasises the words that carry the meaning, rising curiosity on questions.",
+    "lm_radio": "A smooth, articulate American male radio presenter in his forties presenting a science "
+    "programme: rich, clear voice, dynamic intonation, crisp emphasis on key words, unhurried pace.",
+}
+
 # key -> (model id, function returning [(voice_name, kwargs)] given the loaded model)
 MODELS = {
     "qwen3-customvoice": (
@@ -58,6 +72,10 @@ MODELS = {
     "qwen3-voicedesign": (
         "mlx-community/Qwen3-TTS-12Hz-1.7B-VoiceDesign-bf16",
         lambda m: designed({"lang_code": "English"}),
+    ),
+    "qwen3-lecturer-variants": (
+        "mlx-community/Qwen3-TTS-12Hz-1.7B-VoiceDesign-bf16",
+        lambda m: [(name, {"instruct": desc, "lang_code": "English"}) for name, desc in LECTURER_VARIANTS.items()],
     ),
     "breeze-tts-2": ("mlx-community/Breeze-TTS-2-mlx", lambda m: designed({"cfg_scale": 4})),
     "voxcpm2": ("mlx-community/VoxCPM2-bf16", lambda m: designed()),
