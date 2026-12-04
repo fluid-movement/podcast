@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import io
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -323,3 +324,121 @@ def find_lessons(paths: list[Path]) -> list[Path]:
         else:
             out.append(p)
     return out
+
+
+# ---------- machine interface: effective config and editing ----------
+
+def _leaves(d: dict, prefix: str = "") -> dict[str, object]:
+    out: dict[str, object] = {}
+    for k, v in d.items():
+        key = f"{prefix}{k}"
+        if isinstance(v, dict) and v:
+            out.update(_leaves(v, key + "."))
+        else:
+            out[key] = v
+    return out
+
+
+def config_report(lesson: Lesson) -> dict:
+    """Effective settings with the source of each leaf key ('default' = podcast.yaml, 'lesson' = frontmatter)."""
+    overrides = {k: v for k, v in lesson.meta.items() if k in ("voice", "language", "tts", "check", "audio")}
+    script_over = {k: lesson.meta[k] for k in ("audience", "length") if k in lesson.meta}
+    if script_over:
+        overrides["script"] = script_over
+    from_lesson = set(_leaves(overrides))
+    settings = {k: {"value": v, "source": "lesson" if k in from_lesson else "default"}
+                for k, v in _leaves(lesson.config).items()}
+    for k, v in lesson.meta.items():  # lesson-only keys (title, series, format, ...)
+        if k not in ("voice", "language", "tts", "check", "audio", "audience", "length"):
+            settings[k] = {"value": v, "source": "lesson"}
+    voice = lesson.config.get("voice")
+    wav = lesson.root / "voices" / f"{voice}.wav"
+    txt = wav.with_suffix(".txt")
+    rel = lambda p: str(p.relative_to(lesson.root))  # noqa: E731
+    return {
+        "lesson": rel(lesson.notes),
+        "title": lesson.title,
+        "state": lesson_status(lesson)["state"],
+        "settings": dict(sorted(settings.items())),
+        "voice": {"name": voice, "wav": rel(wav), "transcript": rel(txt),
+                  "exists": wav.exists() and txt.exists()},
+        "paths": {"notes": rel(lesson.notes), "script": rel(lesson.script_path), "audio": rel(lesson.out_path)},
+    }
+
+
+def _set_dotted(d: dict, dotted: str, value) -> None:
+    parts = dotted.split(".")
+    for p in parts[:-1]:
+        if not isinstance(d.get(p), dict):
+            d[p] = {}
+        d = d[p]
+    d[parts[-1]] = value
+
+
+def parse_assignments(items: list[str]) -> list[tuple[str, object]]:
+    out = []
+    for item in items:
+        key, sep, raw = item.partition("=")
+        if not sep or not key.strip():
+            raise FormatError(f"'{item}' is not key=value")
+        try:
+            out.append((key.strip(), yaml.safe_load(raw)))
+        except yaml.YAMLError as e:
+            raise FormatError(f"value of {key} is not valid YAML: {e}") from e
+    return out
+
+
+def _rt_edit(raw: str, assignments: list[tuple[str, object]]) -> str:
+    """Apply edits to YAML text in ruamel round-trip mode: comments, order and formatting survive."""
+    from ruamel.yaml import YAML
+    from ruamel.yaml.comments import CommentedMap
+
+    rt = YAML()
+    rt.preserve_quotes = True
+    rt.width = 1000
+    data = rt.load(raw) if raw.strip() else None
+    if data is None:
+        data = CommentedMap()
+    if not isinstance(data, dict):
+        raise FormatError("YAML must be a mapping")
+    for k, v in assignments:
+        _set_dotted(data, k, v)
+    out = io.StringIO()
+    rt.dump(data, out)
+    return out.getvalue()
+
+
+def set_values(path: Path, items: list[str], project: bool = False) -> list[str]:
+    """Apply key=value edits to a lesson's frontmatter (or podcast.yaml). Returns new problems.
+
+    The file is only left changed when the result introduces no new `check` problems.
+    """
+    assignments = parse_assignments(items)
+    lesson_path = path.resolve()
+    if lesson_path.name.endswith(SCRIPT_SUFFIX):
+        lesson_path = lesson_path.with_name(lesson_path.name[: -len(SCRIPT_SUFFIX)] + ".md")
+    is_lesson = lesson_path.is_file()
+    before = check_lesson(Lesson.load(lesson_path)) if is_lesson else []
+    if project:
+        target = find_root(lesson_path) / CONFIG_NAME
+        old_text = target.read_text()
+        new_text = _rt_edit(old_text, assignments)
+    else:
+        target = lesson_path
+        old_text = target.read_text()
+        split_frontmatter(old_text)  # raises FormatError if the frontmatter is broken
+        if old_text.startswith("---\n"):
+            end = old_text.find("\n---", 4)
+            new_text = "---\n" + _rt_edit(old_text[4:end], assignments) + "---" + old_text[end + 4:]
+        else:
+            new_text = "---\n" + _rt_edit("", assignments) + "---\n" + old_text
+    target.write_text(new_text)
+    try:
+        after = check_lesson(Lesson.load(lesson_path)) if is_lesson else []
+    except Exception as e:
+        target.write_text(old_text)
+        raise FormatError(f"result is invalid: {e}") from e
+    new = [p for p in after if p not in before]
+    if new:
+        target.write_text(old_text)
+    return new

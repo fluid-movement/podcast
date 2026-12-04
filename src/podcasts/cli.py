@@ -14,7 +14,8 @@ import typer
 # hf-xet downloads stall silently on this connection; plain HTTP times out and retries instead.
 os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
 
-from .project import FormatError, Lesson, check_lesson, find_lessons, find_root, lesson_status
+from .project import (FormatError, Lesson, check_lesson, config_report, find_lessons, find_root,
+                      lesson_status, set_values)
 
 app = typer.Typer(no_args_is_help=True, add_completion=False,
                   help="Turn markdown lesson notes into audio lessons with local TTS.")
@@ -100,35 +101,87 @@ def script(paths: Paths = None, force: Annotated[bool, typer.Option(help="Overwr
 
 @app.command()
 def render(paths: Paths = None,
-           force: Annotated[bool, typer.Option(help="Re-assemble even if up to date")] = False):
+           force: Annotated[bool, typer.Option(help="Re-assemble even if up to date")] = False,
+           progress_json: Annotated[bool, typer.Option(
+               "--progress-json", help="Print progress as JSON lines on stdout (logs go to stderr)")] = False):
     """Write missing scripts, render audio and assemble the MP3 for each lesson that isn't done."""
-    lessons = _load(paths)
-    todo = [lesson for lesson in lessons if force or lesson_status(lesson)["state"] != "done"]
-    if not todo:
-        print("everything is up to date")
-        return
-    _stay_awake("podcast-render")
-    from .render import render_lesson
-    from .scriptgen import generate_script
+    events_out = sys.stdout
+    if progress_json:
+        sys.stdout = sys.stderr  # everything that prints by accident goes to stderr
 
-    failed = 0
-    for lesson in todo:
-        log = lambda m, s=lesson.slug: print(f"[{s}] {m}", flush=True)  # noqa: E731
-        try:
-            if not lesson.script_path.exists():
-                generate_script(lesson, log=log)
-            elif lesson_status(lesson)["state"] == "script-outdated":
-                log("note: notes changed since the script was written (podcast script --force to rewrite)")
-            problems = check_lesson(lesson)
-            if problems:
-                raise RuntimeError("fix these first:\n  " + "\n  ".join(problems))
-            out = render_lesson(lesson, log=log)
-            log(f"done → {out.relative_to(lesson.root)}")
-        except Exception as e:  # keep going with the other lessons
-            failed += 1
-            typer.secho(f"[{lesson.slug}] failed: {e}", fg="red", err=True)
-    if failed:
+    def emit(event: str, **fields) -> None:
+        if progress_json:
+            events_out.write(json.dumps({"event": event, **fields}) + "\n")
+            events_out.flush()
+
+    try:
+        lessons = _load(paths)
+        todo = [lesson for lesson in lessons if force or lesson_status(lesson)["state"] != "done"]
+        if not todo:
+            print("everything is up to date")
+            return
+        _stay_awake("podcast-render")
+        from .render import render_lesson
+        from .scriptgen import generate_script
+
+        failed = 0
+        for lesson in todo:
+            log = lambda m, s=lesson.slug: print(f"[{s}] {m}", file=sys.stderr if progress_json else sys.stdout,
+                                                 flush=True)  # noqa: E731
+            try:
+                if not lesson.script_path.exists():
+                    generate_script(lesson, log=log)
+                    emit("script_written", lesson=lesson.slug)
+                elif lesson_status(lesson)["state"] == "script-outdated":
+                    log("note: notes changed since the script was written (podcast script --force to rewrite)")
+                problems = check_lesson(lesson)
+                if problems:
+                    raise RuntimeError("fix these first:\n  " + "\n  ".join(problems))
+                out = render_lesson(lesson, log=log, emit=emit)
+                log(f"done → {out.relative_to(lesson.root)}")
+            except Exception as e:  # keep going with the other lessons
+                failed += 1
+                emit("error", lesson=lesson.slug, message=str(e))
+                typer.secho(f"[{lesson.slug}] failed: {e}", fg="red", err=True)
+        if failed:
+            raise typer.Exit(1)
+    finally:
+        sys.stdout = events_out
+
+
+@app.command()
+def config(file: Annotated[Path, typer.Argument(help="Lesson .md file")],
+           as_json: Annotated[bool, typer.Option("--json")] = False):
+    """Show a lesson's effective settings and where each value comes from (default or lesson)."""
+    try:
+        report = config_report(Lesson.load(file))
+    except (FormatError, OSError) as e:
+        typer.secho(f"error: {e}", fg="red", err=True)
+        raise typer.Exit(2)
+    if as_json:
+        print(json.dumps(report, indent=2))
+        return
+    print(f"{report['lesson']}  — {report['title']}  [{report['state']}]")
+    for k, v in report["settings"].items():
+        print(f"  {k:<28} {v['value']!r:<40} ({v['source']})")
+
+
+@app.command("set")
+def set_(file: Annotated[Path, typer.Argument(help="Lesson .md file (any lesson with --project)")],
+         assignments: Annotated[list[str], typer.Argument(help="key=value; dotted keys, YAML values")],
+         project: Annotated[bool, typer.Option("--project", help="Edit podcast.yaml instead")] = False):
+    """Edit lesson frontmatter (or podcast.yaml with --project); exits 1 if the result fails `check`."""
+    try:
+        problems = set_values(file, assignments, project)
+    except (FormatError, OSError) as e:
+        typer.secho(f"error: {e}", fg="red", err=True)
         raise typer.Exit(1)
+    if problems:
+        for p in problems:
+            typer.secho(f"✗ {p}", fg="red", err=True)
+        typer.secho("not changed", fg="red", err=True)
+        raise typer.Exit(1)
+    print("updated " + ("podcast.yaml" if project else str(file)))
 
 
 @voice_app.command("add")
@@ -144,12 +197,41 @@ def voice_add(name: str, clip: Path,
 
 
 @voice_app.command("list")
-def voice_list():
+def voice_list(as_json: Annotated[bool, typer.Option("--json")] = False):
     """List saved voices."""
     from .voices import list_voices
 
-    for name, secs, ok in list_voices(find_root(Path.cwd())):
+    root = find_root(Path.cwd())
+    if as_json:
+        rows = []
+        for name, secs, ok in list_voices(root):
+            txt = root / "voices" / f"{name}.txt"
+            rows.append({"name": name, "seconds": round(secs, 2),
+                         "transcript": txt.read_text().strip() if ok else None})
+        print(json.dumps(rows, indent=2))
+        return
+    for name, secs, ok in list_voices(root):
         print(f"{name:<24} {secs:5.1f}s" + ("" if ok else "   (missing transcript .txt)"))
+
+
+@app.command()
+def preview(voice: str,
+            text: Annotated[Optional[str], typer.Option("--text", help="Sample text")] = None,
+            out: Annotated[Optional[Path], typer.Option("--out", help="Also copy the WAV here")] = None):
+    """Render a short sample of a voice with the current TTS settings and print the WAV path."""
+    from .render import preview_voice
+
+    root = find_root(Path.cwd())
+    try:
+        wav = preview_voice(root, voice, text)
+    except (RuntimeError, FormatError) as e:
+        typer.secho(f"error: {e}", fg="red", err=True)
+        raise typer.Exit(1)
+    if out:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(wav, out)
+        wav = out
+    print(wav.resolve())
 
 
 @app.command("install-skill")

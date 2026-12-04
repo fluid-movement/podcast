@@ -1,6 +1,6 @@
-- [ ] podcast config <lesson> --json prints effective settings with a source per key (default|lesson), resolved voice and paths
-- [ ] podcast set <lesson> key=value (dotted keys, YAML values) updates only the frontmatter, keeps the notes body unchanged, and exits 1 with the problem if the result fails podcast check; --project edits podcast.yaml
-- [ ] podcast voice list --json lists voices with name, seconds and transcript
-- [ ] podcast preview <voice> [--text T] writes a WAV with the current TTS settings, prints its path, and reuses the cached file for the same inputs
-- [ ] podcast render --progress-json emits only JSON lines on stdout with the documented events; cached chunks are reported with cached=true
-- [ ] pytest tests cover config sources, set round-trip and progress events (TTS mocked) and pass with uv run pytest
+- [x] podcast config <lesson> --json prints effective settings with a source per key (default|lesson), resolved voice and paths
+- [x] podcast set <lesson> key=value (dotted keys, YAML values) updates only the frontmatter, keeps the notes body unchanged, and exits 1 with the problem if the result fails podcast check; --project edits podcast.yaml
+- [x] podcast voice list --json lists voices with name, seconds and transcript
+- [x] podcast preview <voice> [--text T] writes a WAV with the current TTS settings, prints its path, and reuses the cached file for the same inputs
+- [x] podcast render --progress-json emits only JSON lines on stdout with the documented events; cached chunks are reported with cached=true
+- [x] pytest tests cover config sources, set round-trip and progress events (TTS mocked) and pass with uv run pytest

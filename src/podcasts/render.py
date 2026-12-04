@@ -37,8 +37,14 @@ def _synth(model_id: str, text: str, ref_wav: Path, ref_text: str, temperature: 
     return np.concatenate(parts), sr
 
 
-def render_chunk(lesson: Lesson, text: str, cache: Path, log) -> Path:
-    """Render one chunk (or reuse the cache), retrying with new seeds until Whisper agrees."""
+def render_chunk(lesson: Lesson, text: str, cache: Path, log, info: dict | None = None,
+                 on_retry=None) -> Path:
+    """Render one chunk (or reuse the cache), retrying with new seeds until Whisper agrees.
+
+    `info["cached"]` tells the caller whether the cache was used; `on_retry(attempt, wer)` is called
+    each time a try misses the WER target and another one follows.
+    """
+    info = info if info is not None else {}
     tts, chk = lesson.config["tts"], lesson.config.get("check", {})
     voice = lesson.config["voice"]
     ref_wav = lesson.root / "voices" / f"{voice}.wav"
@@ -46,6 +52,7 @@ def render_chunk(lesson: Lesson, text: str, cache: Path, log) -> Path:
     model_id = tts["model"]
     key = sha(model_id, ref_wav.read_bytes(), ref_text, text, str(tts.get("temperature")), str(tts.get("seed")))
     out = cache / f"{key}.wav"
+    info["cached"] = out.exists()
     if out.exists():
         return out
 
@@ -69,6 +76,8 @@ def render_chunk(lesson: Lesson, text: str, cache: Path, log) -> Path:
         if wer <= max_wer:
             break
         log(f"    heard: {heard[:160]}")
+        if on_retry and attempt < retries:
+            on_retry(attempt + 1, wer)
     assert best is not None
     if best[0] > max_wer:
         log(f"  ! chunk {key[:6]} still at WER {best[0]:.2f} after {retries + 1} tries; keeping the best")
@@ -79,7 +88,9 @@ def render_chunk(lesson: Lesson, text: str, cache: Path, log) -> Path:
     return out
 
 
-def render_lesson(lesson: Lesson, log=print) -> Path:
+def render_lesson(lesson: Lesson, log=print, emit=None) -> Path:
+    """Render a lesson. `emit(event, **fields)` receives progress events for front ends."""
+    emit = emit or (lambda event, **fields: None)
     tts, audio_cfg = lesson.config["tts"], lesson.config.get("audio", {})
     sections, problems = parse_script(lesson.script_path.read_text(), int(tts.get("max_chunk_chars", 450)))
     if problems:
@@ -90,6 +101,7 @@ def render_lesson(lesson: Lesson, log=print) -> Path:
 
     speech = [seg for sec in sections for seg in sec.segments if seg.kind == "speech"]
     log(f"{len(sections)} sections, {len(speech)} chunks")
+    emit("lesson_start", lesson=lesson.slug, total_chunks=len(speech))
     sr = None
     pieces: list[np.ndarray] = []
     chapters: list[tuple[str, float]] = []
@@ -108,8 +120,13 @@ def render_lesson(lesson: Lesson, log=print) -> Path:
                 continue
             done += 1
             log(f"chunk {done}/{len(speech)} [{sec.title}]")
-            wav = render_chunk(lesson, apply_pronunciations(seg.text, table), cache, log)
+            info: dict = {}
+            wav = render_chunk(lesson, apply_pronunciations(seg.text, table), cache, log, info,
+                               on_retry=lambda attempt, wer, n=done: emit(
+                                   "retry", lesson=lesson.slug, index=n, attempt=attempt, wer=round(wer, 3)))
             samples, chunk_sr = read_wav(wav)
+            emit("chunk", lesson=lesson.slug, index=done, total=len(speech), cached=info["cached"],
+                 seconds_audio=round(len(samples) / chunk_sr, 2))
             if sr is None:
                 sr = chunk_sr
             pieces.append(samples)
@@ -123,9 +140,41 @@ def render_lesson(lesson: Lesson, log=print) -> Path:
     full = lesson.build_dir / "full.wav"
     write_wav(full, np.concatenate(pieces), sr or 24000)
     out = lesson.out_path
+    emit("encoding", lesson=lesson.slug)
     _encode(full, out, lesson, chapters, elapsed, audio_cfg)
     (lesson.build_dir / "rendered.hash").write_text(render_hash(lesson))
     log(f"{elapsed / 60:.1f} min of audio")
+    emit("lesson_done", lesson=lesson.slug, audio=str(out.relative_to(lesson.root)),
+         minutes=round(elapsed / 60, 2))
+    return out
+
+
+PREVIEW_TEXT = "This is a short preview of how this voice sounds with the current settings."
+
+
+def preview_voice(root: Path, voice: str, text: str | None = None) -> Path:
+    """Render a short sample with the project's TTS settings into build/previews (cached by hash)."""
+    import yaml
+
+    from .project import CONFIG_NAME
+
+    cfg = yaml.safe_load((root / CONFIG_NAME).read_text()) or {}
+    tts = cfg.get("tts", {})
+    ref_wav = root / "voices" / f"{voice}.wav"
+    ref_txt = ref_wav.with_suffix(".txt")
+    if not ref_wav.exists() or not ref_txt.exists():
+        raise RuntimeError(f"voice '{voice}' missing: need voices/{voice}.wav and voices/{voice}.txt")
+    ref_text = ref_txt.read_text().strip()
+    text = text or PREVIEW_TEXT
+    model_id = tts["model"]
+    temperature, seed = float(tts.get("temperature", 0.8)), int(tts.get("seed", 7))
+    language = cfg.get("language", "English")
+    key = sha(model_id, ref_wav.read_bytes(), ref_text, text, str(temperature), str(seed), language)
+    out = root / cfg.get("build_dir", "build") / "previews" / f"{voice}-{key[:12]}.wav"
+    if out.exists():
+        return out
+    audio, sr = _synth(model_id, text, ref_wav, ref_text, temperature, seed, language)
+    write_wav(out, trim_silence(audio, sr), sr)
     return out
 
 
