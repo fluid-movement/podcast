@@ -15,6 +15,7 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
 type mode int
@@ -637,14 +638,8 @@ func clip(s string, w int) string {
 	if w <= 0 {
 		return s
 	}
-	r := []rune(s)
-	if len(r) <= w {
-		return s
-	}
-	if w <= 1 {
-		return string(r[:w])
-	}
-	return string(r[:w-1]) + "…"
+	// ANSI-aware: styled text (colours, the progress bar) must not be cut inside an escape sequence.
+	return ansi.Truncate(s, w, "…")
 }
 
 func (m model) listView() string {
@@ -808,7 +803,7 @@ func (m model) attachView() string {
 		lbl += ", " + fmtETA(*j.ETASeconds) + " left"
 	}
 	header := titleSt.Render(clip("job "+j.ID, m.width)) + "\n" +
-		clip(m.bar.ViewAs(frac)+"  "+lbl, m.width) + "\n"
+		m.bar.ViewAs(frac) + "\n" + clip(lbl, m.width) + "\n"
 	var body []string
 	for _, l := range j.LogTail {
 		body = append(body, clip(l, m.width))
