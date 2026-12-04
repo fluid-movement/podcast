@@ -1,3 +1,3 @@
-- [ ] skills/podcast-lesson/SKILL.md has valid frontmatter (name, description) and covers: find project, learner questions, series plan README, lesson notes format with all frontmatter keys, podcast check, background render
-- [ ] podcast install-skill links ~/.claude/skills/podcast-lesson to the repo copy and is idempotent; refuses to replace a non-link
-- [ ] A lesson file written per the skill's format template passes podcast check
+- [x] skills/podcast-lesson/SKILL.md has valid frontmatter (name, description) and covers: find project, learner questions, series plan README, lesson notes format with all frontmatter keys, podcast check, background render
+- [x] podcast install-skill links ~/.claude/skills/podcast-lesson to the repo copy and is idempotent; refuses to replace a non-link
+- [x] A lesson file written per the skill's format template passes podcast check

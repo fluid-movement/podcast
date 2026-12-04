@@ -11,6 +11,9 @@ from typing import Annotated, Optional
 
 import typer
 
+# hf-xet downloads stall silently on this connection; plain HTTP times out and retries instead.
+os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
+
 from .project import FormatError, Lesson, check_lesson, find_lessons, find_root, lesson_status
 
 app = typer.Typer(no_args_is_help=True, add_completion=False,
