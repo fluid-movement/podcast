@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Annotated, Optional
 
@@ -99,35 +101,65 @@ def script(paths: Paths = None, force: Annotated[bool, typer.Option(help="Overwr
             raise typer.Exit(1)
 
 
+@contextmanager
+def _stdout_to_stderr():
+    """Send everything written to stdout, by Python or native code, to stderr.
+
+    Yields a writer for the real stdout, for output that must stay machine-readable.
+    """
+    sys.stdout.flush()
+    try:
+        on_fd1 = sys.stdout.fileno() == 1
+    except (AttributeError, OSError, ValueError):  # captured stdout, e.g. in tests
+        on_fd1 = False
+    old, sys.stdout = sys.stdout, sys.stderr
+    if not on_fd1:
+        try:
+            yield old
+        finally:
+            sys.stdout = old
+        return
+    saved = os.dup(1)
+    real = os.fdopen(os.dup(saved), "w", buffering=1)
+    os.dup2(2, 1)
+    try:
+        yield real
+    finally:
+        sys.stdout = old
+        real.flush()
+        real.close()
+        os.dup2(saved, 1)
+        os.close(saved)
+
+
 @app.command()
 def render(paths: Paths = None,
            force: Annotated[bool, typer.Option(help="Re-assemble even if up to date")] = False,
            progress_json: Annotated[bool, typer.Option(
                "--progress-json", help="Print progress as JSON lines on stdout (logs go to stderr)")] = False):
     """Write missing scripts, render audio and assemble the MP3 for each lesson that isn't done."""
-    events_out = sys.stdout
-    if progress_json:
-        sys.stdout = sys.stderr  # everything that prints by accident goes to stderr
+    lessons = _load(paths)
+    todo = [lesson for lesson in lessons if force or lesson_status(lesson)["state"] != "done"]
+    if not todo:
+        print("everything is up to date", file=sys.stderr if progress_json else sys.stdout)
+        return
+    # Re-exec under `awake run` before touching file descriptors: an exec inherits them.
+    _stay_awake("podcast-render")
 
-    def emit(event: str, **fields) -> None:
-        if progress_json:
-            events_out.write(json.dumps({"event": event, **fields}) + "\n")
-            events_out.flush()
+    with contextlib.ExitStack() as stack:
+        events_out = stack.enter_context(_stdout_to_stderr()) if progress_json else sys.stdout
 
-    try:
-        lessons = _load(paths)
-        todo = [lesson for lesson in lessons if force or lesson_status(lesson)["state"] != "done"]
-        if not todo:
-            print("everything is up to date")
-            return
-        _stay_awake("podcast-render")
+        def emit(event: str, **fields) -> None:
+            if progress_json:
+                events_out.write(json.dumps({"event": event, **fields}) + "\n")
+                events_out.flush()
+
         from .render import render_lesson
         from .scriptgen import generate_script
 
         failed = 0
         for lesson in todo:
-            log = lambda m, s=lesson.slug: print(f"[{s}] {m}", file=sys.stderr if progress_json else sys.stdout,
-                                                 flush=True)  # noqa: E731
+            log = lambda m, s=lesson.slug: print(f"[{s}] {m}", flush=True)  # noqa: E731  (stderr in JSON mode)
             try:
                 if not lesson.script_path.exists():
                     generate_script(lesson, log=log)
@@ -143,10 +175,8 @@ def render(paths: Paths = None,
                 failed += 1
                 emit("error", lesson=lesson.slug, message=str(e))
                 typer.secho(f"[{lesson.slug}] failed: {e}", fg="red", err=True)
-        if failed:
-            raise typer.Exit(1)
-    finally:
-        sys.stdout = events_out
+    if failed:
+        raise typer.Exit(1)
 
 
 @app.command()
@@ -223,7 +253,8 @@ def preview(voice: str,
 
     root = find_root(Path.cwd())
     try:
-        wav = preview_voice(root, voice, text)
+        with _stdout_to_stderr():  # model loading prints to stdout; keep it for the path only
+            wav = preview_voice(root, voice, text)
     except (RuntimeError, FormatError) as e:
         typer.secho(f"error: {e}", fg="red", err=True)
         raise typer.Exit(1)

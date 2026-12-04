@@ -1,0 +1,3 @@
+- [ ] A real podcast render --progress-json prints only JSON lines on stdout, including after the awake re-exec
+- [ ] A real uncached podcast preview prints only the WAV path on stdout
+- [ ] pytest passes (in-process runner captures stdout without fd 1)
