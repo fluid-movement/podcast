@@ -1,2 +1,2 @@
-- [ ] The attach view shows an intact progress bar with the lesson/section/ETA on the next line in an ~80-column pane
-- [ ] clip never returns a string cut inside an escape sequence (unit test); go vet/test pass
+- [x] The attach view shows an intact progress bar with the lesson/section/ETA on the next line in an ~80-column pane
+- [x] clip never returns a string cut inside an escape sequence (unit test); go vet/test pass

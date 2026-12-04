@@ -1,0 +1,1 @@
+- 2026-12-04T19:41:54Z claude-code: Check pass in a real Rex pane: shell-started real render, TUI reopened, list badge [rendering 2/3], attach shows intact bar (67%), lesson/section line and log tail; new clip tests pass.
