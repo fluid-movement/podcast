@@ -443,48 +443,102 @@ func (m model) View() string {
 	return b.String()
 }
 
+// footer renders key hints, wrapped to the terminal width instead of being cut off.
+func (m model) footer(hints string) string {
+	if m.width > 0 {
+		return dimSt.Width(m.width).Render(hints)
+	}
+	return dimSt.Render(hints)
+}
+
+// screen assembles header, a scrolling body and footer so the whole view fits the window.
+// cursorLine is the body line that must stay visible.
+func (m model) screen(header string, body []string, cursorLine int, footer string) string {
+	avail := len(body)
+	if m.height > 0 {
+		used := lipgloss.Height(header) + lipgloss.Height(footer) + 1 // +1 blank line before footer
+		if m.flash != "" {
+			used++
+		}
+		avail = m.height - used
+		if avail < 1 {
+			avail = 1
+		}
+	}
+	start := 0
+	if len(body) > avail {
+		start = cursorLine - avail/2
+		if start < 0 {
+			start = 0
+		}
+		if start > len(body)-avail {
+			start = len(body) - avail
+		}
+		body = body[start : start+avail]
+	}
+	return header + "\n" + strings.Join(body, "\n") + "\n\n" + footer
+}
+
+// clip shortens s to at most w display columns (no-op when the width is unknown).
+func clip(s string, w int) string {
+	if w <= 0 {
+		return s
+	}
+	r := []rune(s)
+	if len(r) <= w {
+		return s
+	}
+	if w <= 1 {
+		return string(r[:w])
+	}
+	return string(r[:w-1]) + "…"
+}
+
 func (m model) listView() string {
-	var b strings.Builder
-	b.WriteString(titleSt.Render("Lessons") + "\n")
+	var body []string
+	cursorLine := 0
 	if len(m.lessons) == 0 {
-		b.WriteString(dimSt.Render("no lessons") + "\n")
+		body = append(body, dimSt.Render("no lessons"))
 	}
 	// status already orders lessons by series; show a header when the series changes
 	prev, first := "\x00", true
 	for i, l := range m.lessons {
 		if l.Series != prev {
 			if !first {
-				b.WriteString("\n")
+				body = append(body, "")
 			}
-			b.WriteString(seriesSt.Render(orDash(l.Series)) + "\n")
+			body = append(body, seriesSt.Render(orDash(l.Series)))
 			prev, first = l.Series, false
 		}
 		st, ok := stateStyle[l.State]
 		if !ok {
 			st = dimSt
 		}
-		line := fmt.Sprintf("  %-15s %s", l.State, orDash(l.Title))
+		probs := ""
 		if n := len(l.Problems); n > 0 {
-			line += errSt.Render(fmt.Sprintf("  [%d problem(s)]", n))
+			probs = fmt.Sprintf("  [%d problem(s)]", n)
 		}
+		text := clip(fmt.Sprintf("%-15s %s", l.State, orDash(l.Title)), m.width-2-len(probs))
 		if i == m.cursor {
-			b.WriteString(selSt.Render("> " + fmt.Sprintf("%-15s %s", l.State, orDash(l.Title))))
-			if n := len(l.Problems); n > 0 {
-				b.WriteString(errSt.Render(fmt.Sprintf("  [%d problem(s)]", n)))
-			}
-			b.WriteString("\n")
+			cursorLine = len(body)
+			body = append(body, selSt.Render("> "+text)+errSt.Render(probs))
 		} else {
-			b.WriteString(st.Render(line[:2+15]) + line[2+15:] + "\n")
+			state := text
+			rest := ""
+			if len(text) > 15 {
+				state, rest = text[:15], text[15:]
+			}
+			body = append(body, "  "+st.Render(state)+rest+errSt.Render(probs))
 		}
 	}
 	if l, ok := m.selected(); ok && len(l.Problems) > 0 {
-		b.WriteString("\n" + errSt.Render("Problems:") + "\n")
+		body = append(body, "", errSt.Render("Problems:"))
 		for _, p := range l.Problems {
-			b.WriteString("  " + errSt.Render(p) + "\n")
+			body = append(body, "  "+errSt.Render(clip(p, m.width-2)))
 		}
 	}
-	b.WriteString("\n" + dimSt.Render("j/k move  enter details  r render  R render all pending  g script  G script --force  v voices  u refresh  q quit"))
-	return b.String()
+	return m.screen(titleSt.Render("Lessons"), body, cursorLine,
+		m.footer("j/k move  enter details  r render  R render all pending  g script  G script --force  v voices  u refresh  q quit"))
 }
 
 func orDash(s string) string {
@@ -495,59 +549,55 @@ func orDash(s string) string {
 }
 
 func (m model) detailView() string {
-	var b strings.Builder
-	b.WriteString(titleSt.Render(m.detailOf) + "\n")
+	header := titleSt.Render(clip(m.detailOf, m.width))
 	if m.cfg == nil {
-		return b.String() + dimSt.Render("loading ...")
+		return header + "\n" + dimSt.Render("loading ...")
 	}
-	b.WriteString(fmt.Sprintf("%s  state: %s\n\n", m.cfg.Title, m.cfg.State))
+	header += "\n" + clip(fmt.Sprintf("%s  state: %s", m.cfg.Title, m.cfg.State), m.width) + "\n" +
+		dimSt.Render(fmt.Sprintf("%-24s %-8s %s", "setting", "source", "value"))
+	var body []string
 	for i, k := range m.keys {
 		s := m.cfg.Settings[k]
 		val := strings.ReplaceAll(valueString(s.Value), "\n", " ")
-		if len(val) > 60 {
-			val = val[:57] + "..."
-		}
-		line := fmt.Sprintf("%-24s %-60s %s", k, val, s.Source)
-		if i == m.dCursor {
-			b.WriteString(selSt.Render(line) + "\n")
-		} else if s.Source == "lesson" {
-			b.WriteString(okSt.Render(line) + "\n")
-		} else {
-			b.WriteString(line + "\n")
+		line := clip(fmt.Sprintf("%-24s %-8s %s", k, s.Source, val), m.width)
+		switch {
+		case i == m.dCursor:
+			body = append(body, selSt.Render(line))
+		case s.Source == "lesson":
+			body = append(body, okSt.Render(line))
+		default:
+			body = append(body, line)
 		}
 	}
+	var footer string
 	if m.editing {
 		target := "lesson frontmatter"
 		if m.project {
 			target = "project default (podcast.yaml)"
 		}
-		b.WriteString("\n" + fmt.Sprintf("%s -> %s (YAML value)\n", m.keys[m.dCursor], target) + m.input.View() + "\n")
-		b.WriteString(dimSt.Render("enter save  esc cancel"))
+		footer = clip(fmt.Sprintf("%s -> %s (YAML value)", m.keys[m.dCursor], target), m.width) + "\n" +
+			m.input.View() + "\n" + m.footer("enter save  esc cancel")
 	} else {
-		b.WriteString("\n" + dimSt.Render("j/k move  e/enter edit in lesson  P edit project default  r render  g script  G script --force  esc back"))
+		footer = m.footer("j/k move  e/enter edit in lesson  P edit project default  r render  g script  G script --force  esc back")
 	}
-	return b.String()
+	return m.screen(header, body, m.dCursor, footer)
 }
 
 func (m model) voicesView() string {
-	var b strings.Builder
-	b.WriteString(titleSt.Render("Voices") + "\n")
+	var body []string
 	if len(m.voices) == 0 {
-		b.WriteString(dimSt.Render("no voices") + "\n")
+		body = append(body, dimSt.Render("no voices"))
 	}
 	for i, v := range m.voices {
 		t := strings.ReplaceAll(v.Transcript, "\n", " ")
-		if len(t) > 50 {
-			t = t[:47] + "..."
-		}
-		line := fmt.Sprintf("%-20s %6.1fs  %s", v.Name, v.Seconds, t)
+		line := clip(fmt.Sprintf("%-20s %6.1fs  %s", v.Name, v.Seconds, t), m.width)
 		if i == m.vCursor {
 			line = selSt.Render(line)
 		}
-		b.WriteString(line + "\n")
+		body = append(body, line)
 	}
-	b.WriteString("\n" + dimSt.Render("j/k move  enter/p preview (renders a sample, then plays it)  esc back"))
-	return b.String()
+	return m.screen(titleSt.Render("Voices"), body, m.vCursor,
+		m.footer("j/k move  enter/p preview (renders a sample, then plays it)  esc back"))
 }
 
 func (m model) jobView() string {
