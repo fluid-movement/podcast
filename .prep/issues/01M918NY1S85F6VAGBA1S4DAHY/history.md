@@ -1,0 +1,1 @@
+- 2026-12-04T19:33:09Z claude-code: Check pass: new tests close both pipes mid-render (with and without --progress-json) -> exit 0, job done; SIGHUP mid-render -> exit 0; existing cancel test still passes; 27 tests pass.

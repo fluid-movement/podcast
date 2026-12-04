@@ -1,3 +1,3 @@
-- [ ] A render whose stdout/stderr pipes are closed mid-run finishes and its job reads done, with and without --progress-json
-- [ ] A render sent SIGHUP keeps running and finishes; SIGTERM via podcast cancel still cancels
-- [ ] pytest passes
+- [x] A render whose stdout/stderr pipes are closed mid-run finishes and its job reads done, with and without --progress-json
+- [x] A render sent SIGHUP keeps running and finishes; SIGTERM via podcast cancel still cancels
+- [x] pytest passes
