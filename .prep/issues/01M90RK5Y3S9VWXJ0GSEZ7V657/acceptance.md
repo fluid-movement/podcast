@@ -1,5 +1,5 @@
-- [ ] podcast render <lesson.md> produces episodes/<series>/<name>.mp3 at about -16 LUFS with ID3 title/album and one chapter per ## section
-- [ ] Re-running render with nothing changed does no TTS work; editing one paragraph re-renders only that chunk
-- [ ] Each chunk is checked with Whisper; chunks over max_wer are retried with a new seed up to the retry limit and the best attempt is kept, with the WER logged
-- [ ] Rendering a folder renders every lesson that is not done and skips the rest
-- [ ] Render holds the Mac awake (visible in awake status) and releases it when it ends
+- [x] podcast render <lesson.md> produces episodes/<series>/<name>.mp3 at about -16 LUFS with ID3 title/album and one chapter per ## section
+- [x] Re-running render with nothing changed does no TTS work; editing one paragraph re-renders only that chunk
+- [x] Each chunk is checked with Whisper; chunks over max_wer are retried with a new seed up to the retry limit and the best attempt is kept, with the WER logged
+- [x] Rendering a folder renders every lesson that is not done and skips the rest
+- [x] Render holds the Mac awake (visible in awake status) and releases it when it ends
