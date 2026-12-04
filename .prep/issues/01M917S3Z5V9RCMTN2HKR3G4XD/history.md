@@ -1,0 +1,1 @@
+- 2026-12-04T19:16:29Z claude-code: Check pass: real render --progress-json on a test lesson gave 6 stdout lines, all JSON (lesson_start, 3 chunk, encoding, lesson_done); real uncached preview printed only the path; 17 tests pass.
