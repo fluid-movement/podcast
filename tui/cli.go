@@ -1,0 +1,217 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+)
+
+// Lesson is one entry of `podcast status --json`.
+type Lesson struct {
+	Notes    string   `json:"notes"`
+	Script   *string  `json:"script"`
+	Audio    *string  `json:"audio"`
+	Title    string   `json:"title"`
+	Series   string   `json:"series"`
+	State    string   `json:"state"`
+	Problems []string `json:"problems"`
+}
+
+// Setting is one effective setting from `podcast config --json`.
+type Setting struct {
+	Value  any    `json:"value"`
+	Source string `json:"source"`
+}
+
+// Config is the output of `podcast config <file> --json`.
+type Config struct {
+	Lesson   string             `json:"lesson"`
+	Title    string             `json:"title"`
+	State    string             `json:"state"`
+	Settings map[string]Setting `json:"settings"`
+}
+
+// Voice is one entry of `podcast voice list --json`.
+type Voice struct {
+	Name       string  `json:"name"`
+	Seconds    float64 `json:"seconds"`
+	Transcript string  `json:"transcript"`
+}
+
+// Runner invokes the podcast CLI from the project root.
+type Runner struct {
+	Argv []string // command prefix, e.g. ["podcast"] or ["uv","run","podcast"]
+	Root string
+}
+
+// findRoot returns the nearest parent folder (including start) holding podcast.yaml.
+func findRoot(start string) (string, error) {
+	dir := start
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "podcast.yaml")); err == nil {
+			return dir, nil
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", fmt.Errorf("no podcast.yaml found in %s or its parents", start)
+		}
+		dir = parent
+	}
+}
+
+// NewRunner picks the podcast command: $PODCAST_CMD, else `podcast` on PATH, else `uv run podcast`.
+func NewRunner(start string) (*Runner, error) {
+	root, err := findRoot(start)
+	if err != nil {
+		return nil, err
+	}
+	var argv []string
+	if env := os.Getenv("PODCAST_CMD"); env != "" {
+		argv = strings.Fields(env)
+	} else if _, err := exec.LookPath("podcast"); err == nil {
+		argv = []string{"podcast"}
+	} else {
+		argv = []string{"uv", "run", "podcast"}
+	}
+	return &Runner{Argv: argv, Root: root}, nil
+}
+
+func (r *Runner) command(ctx context.Context, args ...string) *exec.Cmd {
+	full := append(append([]string{}, r.Argv[1:]...), args...)
+	cmd := exec.CommandContext(ctx, r.Argv[0], full...)
+	cmd.Dir = r.Root
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
+	return cmd
+}
+
+// output runs a command and returns stdout; on failure the error carries stderr.
+func (r *Runner) output(args ...string) ([]byte, error) {
+	cmd := r.command(context.Background(), args...)
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = strings.TrimSpace(string(out))
+		}
+		return out, fmt.Errorf("%s: %w", msg, err)
+	}
+	return out, nil
+}
+
+func (r *Runner) Status() ([]Lesson, error) {
+	out, err := r.output("status", "--json")
+	if err != nil {
+		return nil, err
+	}
+	var l []Lesson
+	return l, json.Unmarshal(out, &l)
+}
+
+func (r *Runner) Config(file string) (*Config, error) {
+	out, err := r.output("config", file, "--json")
+	if err != nil {
+		return nil, err
+	}
+	var c Config
+	return &c, json.Unmarshal(out, &c)
+}
+
+func (r *Runner) Voices() ([]Voice, error) {
+	out, err := r.output("voice", "list", "--json")
+	if err != nil {
+		return nil, err
+	}
+	var v []Voice
+	return v, json.Unmarshal(out, &v)
+}
+
+// Set runs `podcast set` (project=true edits podcast.yaml). The error text holds check problems.
+func (r *Runner) Set(file, assignment string, project bool) error {
+	args := []string{"set"}
+	if project {
+		args = append(args, "--project")
+	}
+	args = append(args, file, assignment)
+	_, err := r.output(args...)
+	return err
+}
+
+// Preview renders a sample and returns the WAV path printed on the last stdout line.
+func (r *Runner) Preview(voice, text string) (string, error) {
+	args := []string{"preview", voice}
+	if text != "" {
+		args = append(args, "--text", text)
+	}
+	out, err := r.output(args...)
+	if err != nil {
+		return "", err
+	}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	path := strings.TrimSpace(lines[len(lines)-1])
+	if path == "" {
+		return "", fmt.Errorf("preview printed no WAV path")
+	}
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(r.Root, path)
+	}
+	return path, nil
+}
+
+// Stream is a running long command; lines arrive on Lines until it is closed.
+type Stream struct {
+	Lines  chan StreamLine
+	Cancel context.CancelFunc
+}
+
+// StreamLine is one output line, or the final message (Done) with the exit error.
+type StreamLine struct {
+	Text   string
+	Stderr bool
+	Done   bool
+	Err    error
+}
+
+// Start runs a command, streaming stdout and stderr lines.
+func (r *Runner) Start(args ...string) *Stream {
+	ctx, cancel := context.WithCancel(context.Background())
+	s := &Stream{Lines: make(chan StreamLine, 64), Cancel: cancel}
+	cmd := r.command(ctx, args...)
+	stdout, _ := cmd.StdoutPipe()
+	stderr, _ := cmd.StderrPipe()
+	go func() {
+		defer close(s.Lines)
+		if err := cmd.Start(); err != nil {
+			s.Lines <- StreamLine{Done: true, Err: err}
+			return
+		}
+		done := make(chan struct{}, 2)
+		pump := func(rd io.Reader, isErr bool) {
+			sc := bufio.NewScanner(rd)
+			sc.Buffer(make([]byte, 1<<16), 1<<20)
+			for sc.Scan() {
+				s.Lines <- StreamLine{Text: sc.Text(), Stderr: isErr}
+			}
+			done <- struct{}{}
+		}
+		go pump(stdout, false)
+		go pump(stderr, true)
+		<-done
+		<-done
+		err := cmd.Wait()
+		if ctx.Err() != nil {
+			err = fmt.Errorf("cancelled")
+		}
+		s.Lines <- StreamLine{Done: true, Err: err}
+	}()
+	return s
+}
