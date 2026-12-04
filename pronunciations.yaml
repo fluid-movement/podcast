@@ -1,0 +1,12 @@
+# Spoken replacements applied just before TTS (whole words, case-sensitive).
+# Lessons can add their own under `pronounce:` in the frontmatter.
+kNN: K N N
+k-NN: K N N
+JSON: Jason
+YAML: Yammel
+_search: underscore search
+_source: underscore source
+_doc: underscore doc
+_id: underscore I D
+SQL: sequel
+nginx: engine X

@@ -1,0 +1,31 @@
+# Project defaults. Any lesson's frontmatter can override these keys.
+voice: lecturer_male                  # voices/<name>.wav + voices/<name>.txt
+language: English
+
+tts:
+  model: mlx-community/Qwen3-TTS-12Hz-1.7B-Base-bf16   # voice cloning from the reference clip
+  temperature: 0.8
+  seed: 7
+  max_chunk_chars: 450                # longer paragraphs are split at sentence ends
+
+check:                                # re-render chunks whose transcript doesn't match
+  stt_model: mlx-community/whisper-large-v3-turbo-asr-fp16
+  max_wer: 0.12
+  retries: 2
+
+script:
+  model: null                         # claude model alias (opus, sonnet...); null = your default
+  audience: "Experienced software engineer, new to this topic"
+  length: 15min
+
+audio:
+  sentence_pause: 0.25                # between chunks of one split paragraph
+  paragraph_pause: 0.7
+  section_pause: 1.6
+  loudness: -16                       # LUFS, podcast standard
+  bitrate: 128k
+  artist: Audio Lessons
+
+pronunciations: pronunciations.yaml
+output_dir: episodes
+build_dir: build

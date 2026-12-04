@@ -1,0 +1,169 @@
+"""`podcast` command line."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import sys
+from pathlib import Path
+from typing import Annotated, Optional
+
+import typer
+
+from .project import FormatError, Lesson, check_lesson, find_lessons, find_root, lesson_status
+
+app = typer.Typer(no_args_is_help=True, add_completion=False,
+                  help="Turn markdown lesson notes into audio lessons with local TTS.")
+voice_app = typer.Typer(no_args_is_help=True, help="Manage reference voices in voices/.")
+app.add_typer(voice_app, name="voice")
+
+Paths = Annotated[list[Path], typer.Argument(help="Lesson .md files or folders (default: lessons/)")]
+
+
+def _paths(paths: list[Path] | None) -> list[Path]:
+    if paths:
+        return paths
+    root = find_root(Path.cwd())
+    return [root / "lessons"]
+
+
+def _load(paths: list[Path] | None) -> list[Lesson]:
+    try:
+        return [Lesson.load(p) for p in find_lessons(_paths(paths))]
+    except FormatError as e:
+        typer.secho(f"error: {e}", fg="red", err=True)
+        raise typer.Exit(2)
+
+
+def _stay_awake(name: str) -> None:
+    """Re-exec under `awake run` so the Mac stays awake exactly as long as this command runs."""
+    if os.environ.get("AWAKE_ID") or os.environ.get("PODCAST_NO_AWAKE") or not shutil.which("awake"):
+        return
+    os.execvp("awake", ["awake", "run", name, "--", sys.argv[0], *sys.argv[1:]])
+
+
+@app.command()
+def status(paths: Paths = None, as_json: Annotated[bool, typer.Option("--json")] = False):
+    """Show each lesson's state: needs-script, script-outdated, needs-audio, audio-outdated or done."""
+    rows = [lesson_status(lesson) for lesson in _load(paths)]
+    if as_json:
+        print(json.dumps(rows, indent=2))
+        return
+    if not rows:
+        print("no lessons found")
+    colors = {"done": "green", "needs-audio": "yellow", "needs-script": "yellow"}
+    for r in rows:
+        typer.secho(f"{r['state']:<16}", fg=colors.get(r["state"], "red"), nl=False)
+        print(f" {r['notes']}  — {r['title']}")
+        for p in r["problems"]:
+            typer.secho(f"{'':17}! {p}", fg="red")
+
+
+@app.command()
+def check(paths: Paths = None, as_json: Annotated[bool, typer.Option("--json")] = False):
+    """Validate lesson frontmatter, scripts and voices. Exits 1 if anything is wrong."""
+    results = {str(lesson.notes.relative_to(lesson.root)): check_lesson(lesson) for lesson in _load(paths)}
+    if as_json:
+        print(json.dumps(results, indent=2))
+    else:
+        for name, problems in results.items():
+            if problems:
+                typer.secho(f"✗ {name}", fg="red")
+                for p in problems:
+                    print(f"    {p}")
+            else:
+                typer.secho(f"✓ {name}", fg="green")
+    if any(results.values()):
+        raise typer.Exit(1)
+
+
+@app.command()
+def script(paths: Paths = None, force: Annotated[bool, typer.Option(help="Overwrite existing scripts")] = False):
+    """Write the spoken script (<name>.script.md) for each lesson with Claude."""
+    from .scriptgen import generate_script
+
+    for lesson in _load(paths):
+        if lesson.script_path.exists() and not force:
+            print(f"skip {lesson.script_path.name} (exists; --force to rewrite)")
+            continue
+        try:
+            generate_script(lesson, log=lambda m: print(f"[{lesson.slug}] {m}"))
+            print(f"wrote {lesson.script_path.relative_to(lesson.root)}")
+        except RuntimeError as e:
+            typer.secho(f"[{lesson.slug}] {e}", fg="red", err=True)
+            raise typer.Exit(1)
+
+
+@app.command()
+def render(paths: Paths = None,
+           force: Annotated[bool, typer.Option(help="Re-assemble even if up to date")] = False):
+    """Write missing scripts, render audio and assemble the MP3 for each lesson that isn't done."""
+    lessons = _load(paths)
+    todo = [lesson for lesson in lessons if force or lesson_status(lesson)["state"] != "done"]
+    if not todo:
+        print("everything is up to date")
+        return
+    _stay_awake("podcast-render")
+    from .render import render_lesson
+    from .scriptgen import generate_script
+
+    failed = 0
+    for lesson in todo:
+        log = lambda m, s=lesson.slug: print(f"[{s}] {m}", flush=True)  # noqa: E731
+        try:
+            if not lesson.script_path.exists():
+                generate_script(lesson, log=log)
+            elif lesson_status(lesson)["state"] == "script-outdated":
+                log("note: notes changed since the script was written (podcast script --force to rewrite)")
+            problems = check_lesson(lesson)
+            if problems:
+                raise RuntimeError("fix these first:\n  " + "\n  ".join(problems))
+            out = render_lesson(lesson, log=log)
+            log(f"done → {out.relative_to(lesson.root)}")
+        except Exception as e:  # keep going with the other lessons
+            failed += 1
+            typer.secho(f"[{lesson.slug}] failed: {e}", fg="red", err=True)
+    if failed:
+        raise typer.Exit(1)
+
+
+@voice_app.command("add")
+def voice_add(name: str, clip: Path,
+              seconds: Annotated[float, typer.Option(help="Target reference length")] = 15.0):
+    """Save a reference voice: trim the clip at a pause near --seconds and transcribe it."""
+    from .voices import add_voice
+
+    root = find_root(Path.cwd())
+    wav, txt = add_voice(root, name, clip, seconds)
+    print(f"saved {wav.relative_to(root)} and {txt.relative_to(root)}")
+    print(f"transcript: {txt.read_text().strip()}")
+
+
+@voice_app.command("list")
+def voice_list():
+    """List saved voices."""
+    from .voices import list_voices
+
+    for name, secs, ok in list_voices(find_root(Path.cwd())):
+        print(f"{name:<24} {secs:5.1f}s" + ("" if ok else "   (missing transcript .txt)"))
+
+
+@app.command("install-skill")
+def install_skill(dest: Annotated[Optional[Path], typer.Option(help="Skills folder")] = None):
+    """Link the podcast-lesson agent skill into ~/.claude/skills (stays in sync with this repo)."""
+    root = find_root(Path.cwd())
+    src = root / "skills" / "podcast-lesson"
+    if not src.exists():
+        typer.secho(f"no skill at {src}", fg="red", err=True)
+        raise typer.Exit(1)
+    target = (dest or Path.home() / ".claude" / "skills") / "podcast-lesson"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.is_symlink() or target.exists():
+        if target.is_symlink() and target.resolve() == src.resolve():
+            print(f"already installed: {target}")
+            return
+        typer.secho(f"{target} exists and is not a link to this repo; remove it first", fg="red", err=True)
+        raise typer.Exit(1)
+    target.symlink_to(src)
+    print(f"linked {target} → {src}")

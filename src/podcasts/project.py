@@ -1,0 +1,325 @@
+"""Project discovery, config merging and the lesson/script file formats."""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import yaml
+
+CONFIG_NAME = "podcast.yaml"
+SCRIPT_SUFFIX = ".script.md"
+PAUSE_RE = re.compile(r"^\[pause\s+(\d+(?:\.\d+)?)s\]$")
+
+# Frontmatter keys a lesson may set. Anything else is reported by `podcast check`.
+LESSON_KEYS = {
+    "title", "series", "episode", "voice", "format", "length", "audience", "prompt",
+    "pronounce", "language", "tts", "check", "audio", "script",
+}
+FORMATS = {"lecture"}  # "dialogue" later
+
+
+class FormatError(Exception):
+    pass
+
+
+def find_root(start: Path) -> Path:
+    start = start.resolve()
+    for d in [start, *start.parents] if start.is_dir() else [start.parent, *start.parent.parents]:
+        if (d / CONFIG_NAME).exists():
+            return d
+    raise FormatError(f"no {CONFIG_NAME} found above {start}")
+
+
+def deep_merge(base: dict, over: dict) -> dict:
+    out = copy.deepcopy(base)
+    for k, v in (over or {}).items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = deep_merge(out[k], v)
+        else:
+            out[k] = v
+    return out
+
+
+def split_frontmatter(text: str) -> tuple[dict, str, int]:
+    """Return (frontmatter, body, line number where body starts)."""
+    if not text.startswith("---\n"):
+        return {}, text, 1
+    end = text.find("\n---", 4)
+    if end == -1:
+        raise FormatError("frontmatter starts with --- but is never closed")
+    raw = text[4:end]
+    try:
+        meta = yaml.safe_load(raw) or {}
+    except yaml.YAMLError as e:
+        raise FormatError(f"frontmatter is not valid YAML: {e}") from e
+    if not isinstance(meta, dict):
+        raise FormatError("frontmatter must be a YAML mapping")
+    rest = text[end + 4:]
+    nl = rest.find("\n")
+    body = rest[nl + 1:] if nl != -1 else ""
+    return meta, body, raw.count("\n") + 4
+
+
+def sha(*parts: str | bytes) -> str:
+    h = hashlib.sha256()
+    for p in parts:
+        h.update(p if isinstance(p, bytes) else p.encode())
+        h.update(b"\0")
+    return h.hexdigest()[:16]
+
+
+@dataclass
+class Lesson:
+    notes: Path            # lessons/<series>/NN-name.md
+    root: Path
+    meta: dict             # frontmatter of the notes
+    body: str
+    config: dict = field(default_factory=dict)  # podcast.yaml merged with frontmatter
+
+    @classmethod
+    def load(cls, path: Path) -> "Lesson":
+        path = path.resolve()
+        if path.name.endswith(SCRIPT_SUFFIX):
+            path = path.with_name(path.name[: -len(SCRIPT_SUFFIX)] + ".md")
+        root = find_root(path)
+        meta, body, _ = split_frontmatter(path.read_text())
+        base = yaml.safe_load((root / CONFIG_NAME).read_text()) or {}
+        lesson_over = {k: v for k, v in meta.items() if k in ("voice", "language", "tts", "check", "audio")}
+        script_over = {k: meta[k] for k in ("audience", "length") if k in meta}
+        config = deep_merge(base, lesson_over)
+        config["script"] = deep_merge(config.get("script", {}), script_over)
+        return cls(notes=path, root=root, meta=meta, body=body, config=config)
+
+    @property
+    def script_path(self) -> Path:
+        return self.notes.with_name(self.notes.stem + SCRIPT_SUFFIX)
+
+    @property
+    def slug(self) -> str:
+        return self.notes.stem
+
+    @property
+    def series(self) -> str:
+        return self.meta.get("series") or self.notes.parent.name
+
+    @property
+    def title(self) -> str:
+        return self.meta.get("title") or self.slug
+
+    @property
+    def notes_hash(self) -> str:
+        return sha(self.notes.read_text())
+
+    @property
+    def out_path(self) -> Path:
+        return self.root / self.config.get("output_dir", "episodes") / _slug(self.series) / f"{self.slug}.mp3"
+
+    @property
+    def build_dir(self) -> Path:
+        return self.root / self.config.get("build_dir", "build") / _slug(self.series) / self.slug
+
+    def pronunciations(self) -> dict[str, str]:
+        table: dict[str, str] = {}
+        p = self.config.get("pronunciations")
+        if p and (self.root / p).exists():
+            table.update(yaml.safe_load((self.root / p).read_text()) or {})
+        table.update(self.meta.get("pronounce") or {})
+        return {str(k): str(v) for k, v in table.items()}
+
+
+def _slug(s: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-") or "misc"
+
+
+# ---------- script format ----------
+
+@dataclass
+class Segment:
+    kind: str              # "speech" | "pause"
+    text: str = ""
+    seconds: float = 0.0
+    paragraph_end: bool = True
+
+
+@dataclass
+class Section:
+    title: str
+    segments: list[Segment]
+
+
+def parse_script(text: str, max_chars: int = 450, strict: bool = True) -> tuple[list[Section], list[str]]:
+    """Parse a .script.md body into sections. Returns (sections, problems)."""
+    meta, body, offset = split_frontmatter(text)
+    problems: list[str] = []
+    sections: list[Section] = []
+    current = Section("Introduction", [])
+    para: list[str] = []
+
+    def flush():
+        nonlocal para
+        if para:
+            current.segments.extend(_split_paragraph(" ".join(para), max_chars))
+            para = []
+
+    for i, line in enumerate(body.splitlines(), start=offset):
+        s = line.strip()
+        if not s:
+            flush()
+            continue
+        if s.startswith("## "):
+            flush()
+            if current.segments:
+                sections.append(current)
+            current = Section(s[3:].strip(), [])
+            continue
+        if s.startswith("# "):  # a title line is allowed and ignored
+            flush()
+            continue
+        m = PAUSE_RE.match(s)
+        if m:
+            flush()
+            secs = float(m.group(1))
+            if not 0 < secs <= 10:
+                problems.append(f"line {i}: pause must be between 0 and 10 seconds")
+            current.segments.append(Segment("pause", seconds=secs))
+            continue
+        if s.startswith("[pause"):
+            problems.append(f"line {i}: malformed pause, use e.g. [pause 4s]")
+            continue
+        for pat, what in [
+            (r"^([-*+]|\d+[.)])\s", "list item"), (r"^```", "code fence"), (r"^\|", "table row"),
+            (r"^#{3,}\s", "sub-heading (only ## sections are allowed)"), (r"`", "inline code"),
+            (r"\*\*|__", "bold"), (r"\[[^\]]+\]\([^)]+\)", "link"), (r"^>", "blockquote"),
+        ]:
+            if re.search(pat, s):
+                problems.append(f"line {i}: {what} — scripts must be plain spoken sentences")
+                break
+        para.append(s)
+    flush()
+    if current.segments:
+        sections.append(current)
+    if not any(seg.kind == "speech" for sec in sections for seg in sec.segments):
+        problems.append("script has no spoken text")
+    return sections, problems
+
+
+def _split_paragraph(text: str, max_chars: int) -> list[Segment]:
+    if len(text) <= max_chars:
+        return [Segment("speech", text)]
+    sentences = re.split(r"(?<=[.!?])\s+(?=[A-Z\"'])", text)
+    chunks: list[str] = []
+    cur = ""
+    for s in sentences:
+        if cur and len(cur) + 1 + len(s) > max_chars:
+            chunks.append(cur)
+            cur = s
+        else:
+            cur = f"{cur} {s}".strip()
+    if cur:
+        chunks.append(cur)
+    segs = [Segment("speech", c, paragraph_end=False) for c in chunks]
+    segs[-1].paragraph_end = True
+    return segs
+
+
+def apply_pronunciations(text: str, table: dict[str, str]) -> str:
+    for word in sorted(table, key=len, reverse=True):
+        text = re.sub(rf"(?<![\w]){re.escape(word)}(?![\w])", table[word], text)
+    return text
+
+
+# ---------- validation & status ----------
+
+def check_lesson(lesson: Lesson) -> list[str]:
+    problems = []
+    unknown = set(lesson.meta) - LESSON_KEYS
+    if unknown:
+        problems.append(f"{lesson.notes.name}: unknown frontmatter keys: {', '.join(sorted(unknown))}")
+    if not lesson.meta.get("title"):
+        problems.append(f"{lesson.notes.name}: frontmatter needs a title")
+    fmt = lesson.meta.get("format", "lecture")
+    if fmt not in FORMATS:
+        problems.append(f"{lesson.notes.name}: format '{fmt}' not supported (use: {', '.join(sorted(FORMATS))})")
+    if "pronounce" in lesson.meta and not isinstance(lesson.meta["pronounce"], dict):
+        problems.append(f"{lesson.notes.name}: pronounce must be a mapping of word: spoken form")
+    if not lesson.body.strip():
+        problems.append(f"{lesson.notes.name}: notes are empty")
+    voice = lesson.config.get("voice")
+    vdir = lesson.root / "voices"
+    if not (vdir / f"{voice}.wav").exists() or not (vdir / f"{voice}.txt").exists():
+        problems.append(f"voice '{voice}' missing: need voices/{voice}.wav and voices/{voice}.txt "
+                        f"(create with `podcast voice add`)")
+    if lesson.script_path.exists():
+        _, sp = parse_script(lesson.script_path.read_text(), lesson.config["tts"].get("max_chunk_chars", 450))
+        problems += [f"{lesson.script_path.name}: {p}" for p in sp]
+    return problems
+
+
+def lesson_status(lesson: Lesson) -> dict:
+    script_exists = lesson.script_path.exists()
+    script_stale = False
+    if script_exists:
+        smeta, _, _ = split_frontmatter(lesson.script_path.read_text())
+        script_stale = smeta.get("notes_hash") not in (None, lesson.notes_hash)
+    audio = lesson.out_path
+    audio_stale = False
+    if audio.exists() and script_exists:
+        stamp = lesson.build_dir / "rendered.hash"
+        audio_stale = not stamp.exists() or stamp.read_text().strip() != render_hash(lesson)
+    if not script_exists:
+        state = "needs-script"
+    elif script_stale:
+        state = "script-outdated"
+    elif not audio.exists():
+        state = "needs-audio"
+    elif audio_stale:
+        state = "audio-outdated"
+    else:
+        state = "done"
+    problems = check_lesson(lesson)
+    return {
+        "notes": str(lesson.notes.relative_to(lesson.root)),
+        "script": str(lesson.script_path.relative_to(lesson.root)) if script_exists else None,
+        "audio": str(audio.relative_to(lesson.root)) if audio.exists() else None,
+        "title": lesson.title,
+        "series": lesson.series,
+        "state": state,
+        "problems": problems,
+    }
+
+
+def render_hash(lesson: Lesson) -> str:
+    """Everything that affects the audio: script text, voice, tts and audio settings, pronunciations."""
+    voice = lesson.config.get("voice")
+    vwav = lesson.root / "voices" / f"{voice}.wav"
+    return sha(
+        lesson.script_path.read_text() if lesson.script_path.exists() else "",
+        vwav.read_bytes() if vwav.exists() else b"",
+        yaml.safe_dump(lesson.config.get("tts"), sort_keys=True),
+        yaml.safe_dump(lesson.config.get("audio"), sort_keys=True),
+        yaml.safe_dump(lesson.pronunciations(), sort_keys=True),
+        lesson.title, lesson.series,
+    )
+
+
+def find_lessons(paths: list[Path]) -> list[Path]:
+    out: list[Path] = []
+    for p in paths:
+        p = p.resolve()
+        if p.is_dir():
+            root = find_root(p)
+            skip = {root / "voices", root / "prompts", root / "skills", root / "build", root / "episodes",
+                    root / "out", root / "samples", root / "scripts", root / ".venv"}
+            for f in sorted(p.rglob("*.md")):
+                if f.name.endswith(SCRIPT_SUFFIX) or f.name.lower() in ("readme.md", "claude.md"):
+                    continue
+                if any(f.is_relative_to(s) for s in skip):
+                    continue
+                out.append(f)
+        else:
+            out.append(p)
+    return out

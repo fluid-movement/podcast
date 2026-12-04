@@ -1,0 +1,1 @@
+`src/podcasts/voices.py`: trim at the silence gap nearest the target length (RMS over 20 ms frames), transcribe with Whisper, write voices/<name>.wav and .txt. Source for lecturer_male: out/qwen3-voicedesign/lecturer_male.wav.

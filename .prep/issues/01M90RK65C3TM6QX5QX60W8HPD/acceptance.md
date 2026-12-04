@@ -1,0 +1,2 @@
+- [ ] just setup installs dependencies, the podcast command and the skill on a fresh clone
+- [ ] just --list shows documented recipes for render, status, check, compare and tui

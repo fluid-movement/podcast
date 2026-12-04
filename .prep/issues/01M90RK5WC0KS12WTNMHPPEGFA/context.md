@@ -1,0 +1,1 @@
+`src/podcasts/scriptgen.py`: build_brief + generate_script call `claude -p --tools '' --no-session-persistence --system-prompt-file prompts/script_writer.md`, notes on stdin. Style rules in `prompts/script_writer.md` (shared with the skill). See decision on claude -p script writing.
