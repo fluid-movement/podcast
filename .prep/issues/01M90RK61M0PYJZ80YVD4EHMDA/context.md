@@ -1,0 +1,1 @@
+Skill at `skills/podcast-lesson/SKILL.md`; installed by `podcast install-skill` (cli.py, symlink into ~/.claude/skills/podcast-lesson). Must reference formats only through the CLI (decision: format rules live in the Python CLI) and `prompts/script_writer.md` for script style.

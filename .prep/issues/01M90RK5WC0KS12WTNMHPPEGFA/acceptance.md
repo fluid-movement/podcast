@@ -1,3 +1,3 @@
 - [x] podcast script <notes.md> writes <notes>.script.md with frontmatter (title, series, notes_hash) that passes podcast check
 - [x] An existing script is not overwritten without --force
-- [ ] Output that breaks the script format is retried once with the problems listed, then fails with a clear error
+- [x] Output that breaks the script format is retried once with the problems listed, then fails with a clear error
