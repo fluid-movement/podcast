@@ -1,0 +1,5 @@
+- [ ] After quitting and reopening the TUI, a running render shows its live progress badge in the lesson list and can be attached
+- [ ] A render started from a shell or agent appears in the TUI within about a second with progress
+- [ ] The jobs view lists running and recent jobs; cancelling a job not started in this session asks for confirmation, then calls podcast cancel
+- [ ] Starting a render of a lesson that is already rendering shows the refusal and offers to attach
+- [ ] go vet and go test pass; the TUI still reads no project files

@@ -1,0 +1,6 @@
+- [ ] Any podcast render (with or without --progress-json) creates build/jobs/<id>.json and <id>.log and updates progress on every chunk
+- [ ] podcast jobs --json lists running and recent jobs with id, pid, state, lesson, done/total chunks, section, started/updated, eta_seconds and the last log lines
+- [ ] A running job whose process died is reported as failed
+- [ ] podcast cancel <id> stops the render and the job ends as cancelled
+- [ ] Starting a render of a lesson another running job is rendering exits non-zero naming that job; another lesson can render in parallel
+- [ ] pytest covers job records, crash detection, cancel and the per-lesson lock with TTS mocked, and passes
