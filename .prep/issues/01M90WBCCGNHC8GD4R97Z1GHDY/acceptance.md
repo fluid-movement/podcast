@@ -1,3 +1,3 @@
-- [ ] In an 80x24 pane the detail view shows title, state, a source column and the footer, and the cursor can reach every setting (list scrolls)
-- [ ] The lesson list and voices list scroll within the window when longer than it
-- [ ] Footer key hints wrap instead of being cut off; go vet and go test pass
+- [x] In an 80x24 pane the detail view shows title, state, a source column and the footer, and the cursor can reach every setting (list scrolls)
+- [x] The lesson list and voices list scroll within the window when longer than it
+- [x] Footer key hints wrap instead of being cut off; go vet and go test pass

@@ -1,0 +1,1 @@
+- 2026-12-04T15:57:36Z claude-code: Check pass in a real Rex pane: detail view shows title, state, setting/source/value columns and wrapped footer; cursor at the last setting keeps the header visible while the list scrolls; list and voices views use the same scrolling screen(); go vet/test pass.
