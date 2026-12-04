@@ -49,6 +49,8 @@ def generate_script(lesson: Lesson, log=print) -> str:
         _, problems = parse_script(body, max_chars)
         if not problems:
             break
+        if attempt == 2:
+            continue  # falls through to the for-else error below
         log("script had format problems, asking for a fix: " + "; ".join(problems[:5]))
         brief = (build_brief(lesson) + "\n\nYour previous attempt broke these format rules:\n- "
                  + "\n- ".join(problems) + "\n\nPrevious attempt:\n<attempt>\n" + body + "\n</attempt>\n"

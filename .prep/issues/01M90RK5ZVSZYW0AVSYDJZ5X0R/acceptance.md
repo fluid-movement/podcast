@@ -1,3 +1,3 @@
-- [ ] podcast voice add <name> <clip> writes voices/<name>.wav (8-20 s, cut at a pause) and voices/<name>.txt with its transcript
-- [ ] podcast voice list shows saved voices with durations
-- [ ] voices/lecturer_male.wav and .txt exist and are committed
+- [x] podcast voice add <name> <clip> writes voices/<name>.wav (8-20 s, cut at a pause) and voices/<name>.txt with its transcript
+- [x] podcast voice list shows saved voices with durations
+- [x] voices/lecturer_male.wav and .txt exist and are committed

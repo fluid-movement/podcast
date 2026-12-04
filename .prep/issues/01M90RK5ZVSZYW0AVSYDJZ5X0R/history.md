@@ -1,0 +1,1 @@
+- 2026-12-04T15:07:20Z claude-code: Check pass: lecturer_male saved at 17.2 s ending on a full sentence, transcript matches; voice list shows durations; committed.

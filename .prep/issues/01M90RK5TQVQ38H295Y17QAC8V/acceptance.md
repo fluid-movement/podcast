@@ -1,4 +1,4 @@
-- [ ] podcast check on a valid lesson exits 0; on a script with a list item, code, or a malformed pause it exits non-zero and names the line
-- [ ] podcast status <dir> --json returns one entry per lesson with notes, script, audio, title, series, state (needs-script|script-outdated|needs-audio|audio-outdated|done) and problems
-- [ ] Editing the notes after the script was written makes status report script-outdated
-- [ ] Frontmatter keys override podcast.yaml defaults (voice, tts, audio, check, audience, length)
+- [x] podcast check on a valid lesson exits 0; on a script with a list item, code, or a malformed pause it exits non-zero and names the line
+- [x] podcast status <dir> --json returns one entry per lesson with notes, script, audio, title, series, state (needs-script|script-outdated|needs-audio|audio-outdated|done) and problems
+- [x] Editing the notes after the script was written makes status report script-outdated
+- [x] Frontmatter keys override podcast.yaml defaults (voice, tts, audio, check, audience, length)

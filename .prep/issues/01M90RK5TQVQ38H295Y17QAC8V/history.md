@@ -1,0 +1,1 @@
+- 2026-12-04T15:07:20Z claude-code: Check pass: check exits 0 on lesson 1, 1 with line numbers on a broken script (list item, malformed pause, inline code); status --json fields verified; editing notes gives script-outdated; frontmatter overrides voice/audience/tts.seed and keeps other tts defaults.
