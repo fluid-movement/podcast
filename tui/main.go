@@ -6,13 +6,13 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/charmbracelet/bubbles/progress"
 	"github.com/charmbracelet/bubbles/textinput"
-	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 )
@@ -24,6 +24,7 @@ const (
 	modeDetail
 	modeVoices
 	modeJob
+	modeJobs
 )
 
 var (
@@ -55,9 +56,30 @@ type (
 		voice string
 		err   error
 	}
-	streamMsg struct {
-		s    *Stream
-		line StreamLine
+	jobsMsg struct {
+		jobs []Job
+		err  error
+	}
+	tickMsg   struct{}
+	cancelMsg struct {
+		id  string
+		err error
+	}
+	startedMsg struct {
+		d     *Detached
+		title string
+		slugs []string // lessons the job renders (nil: any)
+		known map[string]bool
+		err   error
+	}
+	busyMsg struct {
+		id string
+	}
+	exitedMsg struct {
+		pid  int
+		err  error
+		jobs []Job
+		jerr error
 	}
 )
 
@@ -83,15 +105,17 @@ type model struct {
 	voices  []Voice
 	vCursor int
 
-	job      *Stream
-	jobTitle string
-	isRender bool
-	running  bool
-	prog     Progress
-	bar      progress.Model
-	logs     []string
-	vp       viewport.Model
-	jobErr   string
+	bar progress.Model
+
+	jobs       []Job
+	jobsErr    string
+	jCursor    int
+	ownJobs    map[string]bool // jobs started by this TUI session
+	attach     string          // job id shown in the render view
+	pend       *startedMsg     // a render just started, its job not yet seen in `podcast jobs`
+	attachBack mode
+	confirm    string // job id awaiting a cancel confirmation
+	busy       string // job id from an "already being rendered" refusal
 }
 
 func newModel(run *Runner) model {
@@ -99,18 +123,25 @@ func newModel(run *Runner) model {
 	in.CharLimit = 500
 	in.Prompt = "> "
 	return model{
-		run: run, input: in,
+		run: run, input: in, ownJobs: map[string]bool{},
 		bar: progress.New(progress.WithDefaultGradient(), progress.WithWidth(40)),
-		vp:  viewport.New(80, 10),
 	}
 }
 
-func (m model) Init() tea.Cmd { return m.loadStatus() }
+func (m model) Init() tea.Cmd { return tea.Batch(m.loadStatus(), m.loadJobs()) }
 
 // --- commands (each shells out to the podcast CLI) ---
 
 func (m model) loadStatus() tea.Cmd {
 	return func() tea.Msg { l, err := m.run.Status(); return statusMsg{l, err} }
+}
+
+func (m model) loadJobs() tea.Cmd {
+	return func() tea.Msg { j, err := m.run.Jobs(); return jobsMsg{j, err} }
+}
+
+func (m model) doCancel(id string) tea.Cmd {
+	return func() tea.Msg { return cancelMsg{id, m.run.Cancel(id)} }
 }
 
 func (m model) loadConfig(file string) tea.Cmd {
@@ -135,23 +166,46 @@ func (m model) doPreview(voice string) tea.Cmd {
 	}
 }
 
-func waitLine(s *Stream) tea.Cmd {
+// startRender starts a detached render after checking no job is already rendering the lesson.
+func (m model) startRender(title, slug string, args ...string) tea.Cmd {
 	return func() tea.Msg {
-		l, ok := <-s.Lines
-		if !ok {
-			l = StreamLine{Done: true}
+		jobs, err := m.run.Jobs()
+		if err == nil && slug != "" {
+			if j, ok := runningJobFor(jobs, slug); ok {
+				return busyMsg{id: j.ID}
+			}
 		}
-		return streamMsg{s, l}
+		known := map[string]bool{}
+		for _, j := range jobs {
+			known[j.ID] = true
+		}
+		d, err := m.run.StartDetached(append([]string{"render"}, args...)...)
+		msg := startedMsg{d: d, title: title, known: known, err: err}
+		if slug != "" {
+			msg.slugs = []string{slug}
+		}
+		return msg
 	}
 }
 
-func (m *model) startJob(title string, render bool, args ...string) tea.Cmd {
-	m.mode = modeJob
-	m.jobTitle, m.isRender, m.running = title, render, true
-	m.prog, m.logs, m.jobErr = Progress{}, nil, ""
-	m.vp.SetContent("")
-	m.job = m.run.Start(args...)
-	return waitLine(m.job)
+func waitExit(d *Detached, run *Runner) tea.Cmd {
+	return func() tea.Msg {
+		err := d.Wait()
+		jobs, jerr := run.Jobs()
+		return exitedMsg{d.Pid, err, jobs, jerr}
+	}
+}
+
+// startScript runs `podcast script` detached; there is no job record, so only its end is reported.
+func (m model) startScript(args ...string) tea.Cmd {
+	return func() tea.Msg {
+		d, err := m.run.StartDetached(args...)
+		if err != nil {
+			return exitedMsg{pid: -1, err: err}
+		}
+		err = d.Wait()
+		return exitedMsg{pid: -1, err: err}
+	}
 }
 
 func (m *model) say(s string, isErr bool) { m.flash, m.flashE = s, isErr }
@@ -162,7 +216,6 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
-		m.vp.Width, m.vp.Height = max(msg.Width-2, 20), max(msg.Height-9, 3)
 		m.bar.Width = max(min(msg.Width-30, 60), 10)
 	case statusMsg:
 		if msg.err != nil {
@@ -171,6 +224,36 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.lessons = msg.lessons
 			m.cursor = min(m.cursor, max(len(m.lessons)-1, 0))
 		}
+	case jobsMsg:
+		// poll again a second after this reply, so slow calls never pile up
+		next := tea.Tick(time.Second, func(time.Time) tea.Msg { return tickMsg{} })
+		if msg.err != nil {
+			m.jobsErr = msg.err.Error()
+			return m, next
+		}
+		m.jobsErr = ""
+		finished := false
+		for _, old := range m.jobs {
+			if nj, ok := jobByID(msg.jobs, old.ID); old.Running() && (!ok || !nj.Running()) {
+				finished = true
+			}
+		}
+		m.jobs = msg.jobs
+		m.matchPending()
+		m.jCursor = min(m.jCursor, max(len(m.jobs)-1, 0))
+		if finished {
+			return m, tea.Batch(next, m.loadStatus())
+		}
+		return m, next
+	case tickMsg:
+		return m, m.loadJobs()
+	case cancelMsg:
+		if msg.err != nil {
+			m.say("cancel failed: "+msg.err.Error(), true)
+		} else {
+			m.say("cancelled "+msg.id, false)
+		}
+		return m, m.loadJobs()
 	case configMsg:
 		if msg.err != nil {
 			m.say("config failed: "+msg.err.Error(), true)
@@ -203,55 +286,64 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			m.say("played "+msg.voice, false)
 		}
-	case streamMsg:
-		if msg.s != m.job {
+	case busyMsg:
+		m.mode, m.attach, m.pend, m.attachBack = modeJob, msg.id, nil, modeList
+		m.say("already rendering as job "+msg.id+": attached", false)
+	case startedMsg:
+		if msg.err != nil {
+			m.say("start failed: "+msg.err.Error(), true)
 			break
 		}
-		return m.onStream(msg.line)
+		m.pend = &msg
+		m.mode, m.attach, m.attachBack = modeJob, "", modeList
+		return m, tea.Batch(waitExit(msg.d, m.run), m.loadJobs())
+	case exitedMsg:
+		if msg.pid < 0 { // script generation finished
+			if msg.err != nil {
+				m.say("script failed: "+msg.err.Error(), true)
+			} else {
+				m.say("script written", false)
+			}
+			return m, m.loadStatus()
+		}
+		if msg.jerr == nil {
+			m.jobs = msg.jobs
+		}
+		m.matchPending()
+		if m.pend != nil && m.pend.d.Pid == msg.pid {
+			// the process ended and left no job: nothing to render, or the CLI refused
+			why := "the render exited without starting a job (up to date, or refused)"
+			if msg.err != nil {
+				why = "the render exited without starting a job: " + msg.err.Error()
+			}
+			m.pend = nil
+			m.mode = modeList
+			m.say(why, true)
+		}
+		return m, m.loadStatus()
 	case tea.KeyMsg:
 		return m.onKey(msg)
 	}
 	return m, nil
 }
 
-func (m model) onStream(l StreamLine) (tea.Model, tea.Cmd) {
-	if l.Done {
-		m.running = false
-		if l.Err != nil {
-			m.jobErr = l.Err.Error()
+// matchPending finds the job of a render this session just started: by pid, else (when
+// the CLI re-executes through another process such as uv) the new running job for the lesson.
+func (m *model) matchPending() {
+	if m.pend == nil {
+		return
+	}
+	for _, j := range m.jobs {
+		byPID := j.PID == m.pend.d.Pid
+		fresh := false
+		if !m.pend.known[j.ID] && j.Running() && m.pend.slugs != nil {
+			_, fresh = runningJobFor([]Job{j}, m.pend.slugs[0])
 		}
-		m.addLog(dimSt.Render("-- finished --"))
-		return m, m.loadStatus()
-	}
-	if m.isRender && !l.Stderr {
-		if e, ok := ParseEvent(l.Text); ok {
-			m.prog.Apply(e, time.Now())
-			switch e.Event {
-			case "lesson_start":
-				m.addLog(fmt.Sprintf("== %s: %d chunks", e.Lesson, e.TotalChunks))
-			case "retry":
-				m.addLog(warnSt.Render(fmt.Sprintf("retry chunk %d (attempt %d, WER %.2f)", e.Index, e.Attempt, e.WER)))
-			case "lesson_done":
-				m.addLog(okSt.Render(fmt.Sprintf("done: %s (%.1f min)", e.Audio, e.Minutes)))
-			case "error":
-				m.addLog(errSt.Render("error: " + e.Message))
-			}
-			return m, waitLine(m.job)
+		if byPID || fresh {
+			m.ownJobs[j.ID] = true
+			m.attach, m.pend = j.ID, nil
+			return
 		}
-	}
-	m.addLog(l.Text)
-	return m, waitLine(m.job)
-}
-
-func (m *model) addLog(s string) {
-	m.logs = append(m.logs, s)
-	if len(m.logs) > 2000 {
-		m.logs = m.logs[len(m.logs)-2000:]
-	}
-	stick := m.vp.AtBottom()
-	m.vp.SetContent(strings.Join(m.logs, "\n"))
-	if stick {
-		m.vp.GotoBottom()
 	}
 }
 
@@ -265,11 +357,17 @@ func (m model) selected() (Lesson, bool) {
 func (m model) onKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	s := k.String()
 	if s == "ctrl+c" {
-		if m.job != nil && m.running {
-			m.job.Cancel()
-			return m, nil
-		}
 		return m, tea.Quit
+	}
+	if m.confirm != "" {
+		id := m.confirm
+		m.confirm = ""
+		if s == "y" || s == "Y" {
+			m.say("cancelling "+id+" ...", false)
+			return m, m.doCancel(id)
+		}
+		m.say("cancel aborted", false)
+		return m, nil
 	}
 	if m.editing {
 		switch s {
@@ -293,6 +391,8 @@ func (m model) onKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.detailKey(s)
 	case modeVoices:
 		return m.voicesKey(s)
+	case modeJobs:
+		return m.jobsKey(s)
 	default:
 		return m.jobKey(s, k)
 	}
@@ -312,6 +412,16 @@ func (m model) listKey(s string) (tea.Model, tea.Cmd) {
 	case "v":
 		m.mode = modeVoices
 		return m, m.loadVoices()
+	case "J":
+		m.mode = modeJobs
+		return m, m.loadJobs()
+	case "a":
+		if ok {
+			if j, running := runningJobFor(m.jobs, slugOf(l.Notes)); running {
+				return m.attachTo(j.ID, modeList), nil
+			}
+			m.say("not rendering", false)
+		}
 	case "enter":
 		if ok {
 			m.mode, m.detailOf, m.cfg, m.dCursor = modeDetail, l.Notes, nil, 0
@@ -319,17 +429,18 @@ func (m model) listKey(s string) (tea.Model, tea.Cmd) {
 		}
 	case "r":
 		if ok {
-			return m, m.startJob("render "+l.Notes, true, "render", l.Notes, "--progress-json")
+			return m, m.startRender("render "+l.Notes, slugOf(l.Notes), l.Notes)
 		}
 	case "R":
-		return m, m.startJob("render all pending lessons", true, "render", "--progress-json")
+		return m, m.startRender("render all pending lessons", "")
 	case "g", "G":
 		if ok {
 			args := []string{"script", l.Notes}
 			if s == "G" {
 				args = append(args, "--force")
 			}
-			return m, m.startJob(strings.Join(args, " "), false, args...)
+			m.say("running "+strings.Join(args, " ")+" in the background ...", false)
+			return m, m.startScript(args...)
 		}
 	}
 	return m, nil
@@ -351,13 +462,14 @@ func (m model) detailKey(s string) (tea.Model, tea.Cmd) {
 			return m, m.input.Focus()
 		}
 	case "r":
-		return m, m.startJob("render "+m.detailOf, true, "render", m.detailOf, "--progress-json")
+		return m, m.startRender("render "+m.detailOf, slugOf(m.detailOf), m.detailOf)
 	case "g", "G":
 		args := []string{"script", m.detailOf}
 		if s == "G" {
 			args = append(args, "--force")
 		}
-		return m, m.startJob(strings.Join(args, " "), false, args...)
+		m.say("running "+strings.Join(args, " ")+" in the background ...", false)
+		return m, m.startScript(args...)
 	}
 	return m, nil
 }
@@ -380,23 +492,62 @@ func (m model) voicesKey(s string) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// slugOf is the lesson name the CLI uses in jobs: the notes file name without extension.
+func slugOf(notes string) string {
+	base := filepath.Base(notes)
+	return strings.TrimSuffix(base, filepath.Ext(base))
+}
+
+func (m model) attachTo(id string, back mode) model {
+	m.mode, m.attach, m.attachBack, m.pend = modeJob, id, back, nil
+	return m
+}
+
+// requestCancel cancels a job right away when this session started it, else asks first.
+func (m model) requestCancel(j Job) (tea.Model, tea.Cmd) {
+	if !j.Running() {
+		m.say("job is not running", false)
+		return m, nil
+	}
+	if m.ownJobs[j.ID] {
+		m.say("cancelling "+j.ID+" ...", false)
+		return m, m.doCancel(j.ID)
+	}
+	m.confirm = j.ID
+	m.say("job "+j.ID+" was not started from this TUI. Cancel it? (y/n)", false)
+	return m, nil
+}
+
+func (m model) jobsKey(s string) (tea.Model, tea.Cmd) {
+	switch s {
+	case "esc", "q":
+		m.mode = modeList
+	case "up", "k":
+		m.jCursor = max(m.jCursor-1, 0)
+	case "down", "j":
+		m.jCursor = min(m.jCursor+1, max(len(m.jobs)-1, 0))
+	case "enter", "a":
+		if m.jCursor < len(m.jobs) {
+			return m.attachTo(m.jobs[m.jCursor].ID, modeJobs), nil
+		}
+	case "x":
+		if m.jCursor < len(m.jobs) {
+			return m.requestCancel(m.jobs[m.jCursor])
+		}
+	}
+	return m, nil
+}
+
 func (m model) jobKey(s string, k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch s {
+	case "q":
+		return m, tea.Quit
+	case "esc":
+		m.mode, m.attach, m.pend = m.attachBack, "", nil
 	case "x":
-		if m.running {
-			m.job.Cancel()
-			m.say("cancelling ...", false)
+		if j, ok := jobByID(m.jobs, m.attach); ok {
+			return m.requestCancel(j)
 		}
-	case "esc", "q":
-		if !m.running {
-			m.mode = modeList
-		} else {
-			m.say("still running: x cancels", false)
-		}
-	default:
-		var cmd tea.Cmd
-		m.vp, cmd = m.vp.Update(k)
-		return m, cmd
 	}
 	return m, nil
 }
@@ -430,6 +581,8 @@ func (m model) View() string {
 		b.WriteString(m.detailView())
 	case modeVoices:
 		b.WriteString(m.voicesView())
+	case modeJobs:
+		b.WriteString(m.jobsView())
 	default:
 		b.WriteString(m.jobView())
 	}
@@ -500,6 +653,7 @@ func (m model) listView() string {
 	if len(m.lessons) == 0 {
 		body = append(body, dimSt.Render("no lessons"))
 	}
+	badges := lessonBadges(m.jobs)
 	// status already orders lessons by series; show a header when the series changes
 	prev, first := "\x00", true
 	for i, l := range m.lessons {
@@ -518,17 +672,21 @@ func (m model) listView() string {
 		if n := len(l.Problems); n > 0 {
 			probs = fmt.Sprintf("  [%d problem(s)]", n)
 		}
-		text := clip(fmt.Sprintf("%-15s %s", l.State, orDash(l.Title)), m.width-2-len(probs))
+		badge := ""
+		if bd, ok := badges[slugOf(l.Notes)]; ok {
+			badge = "  [" + bd + "]"
+		}
+		text := clip(fmt.Sprintf("%-15s %s", l.State, orDash(l.Title)), m.width-2-len(probs)-len(badge))
 		if i == m.cursor {
 			cursorLine = len(body)
-			body = append(body, selSt.Render("> "+text)+errSt.Render(probs))
+			body = append(body, selSt.Render("> "+text)+warnSt.Render(badge)+errSt.Render(probs))
 		} else {
 			state := text
 			rest := ""
 			if len(text) > 15 {
 				state, rest = text[:15], text[15:]
 			}
-			body = append(body, "  "+st.Render(state)+rest+errSt.Render(probs))
+			body = append(body, "  "+st.Render(state)+rest+warnSt.Render(badge)+errSt.Render(probs))
 		}
 	}
 	if l, ok := m.selected(); ok && len(l.Problems) > 0 {
@@ -538,7 +696,7 @@ func (m model) listView() string {
 		}
 	}
 	return m.screen(titleSt.Render("Lessons"), body, cursorLine,
-		m.footer("j/k move  enter details  r render  R render all pending  g script  G script --force  v voices  u refresh  q quit"))
+		m.footer("j/k move  enter details  r render  R render all pending  a attach  J jobs  g script  G script --force  v voices  u refresh  q quit"))
 }
 
 func orDash(s string) string {
@@ -600,28 +758,77 @@ func (m model) voicesView() string {
 		m.footer("j/k move  enter/p preview (renders a sample, then plays it)  esc back"))
 }
 
-func (m model) jobView() string {
-	var b strings.Builder
-	b.WriteString(titleSt.Render(m.jobTitle) + "\n\n")
-	if m.isRender {
-		lbl := m.prog.Label()
-		if m.prog.Lesson != "" {
-			lbl = m.prog.Lesson + ": " + lbl
+func (m model) jobsView() string {
+	var body []string
+	if m.jobsErr != "" {
+		body = append(body, errSt.Render(clip("jobs failed: "+m.jobsErr, m.width)))
+	}
+	if len(m.jobs) == 0 {
+		body = append(body, dimSt.Render("no jobs"))
+	}
+	cursorLine := 0
+	for i, j := range m.jobs {
+		line := clip(jobLine(j), m.width-2)
+		switch {
+		case i == m.jCursor:
+			cursorLine = len(body)
+			body = append(body, selSt.Render("> "+line))
+		case j.Running():
+			body = append(body, "  "+warnSt.Render(line))
+		case j.State == "done":
+			body = append(body, "  "+okSt.Render(line))
+		case j.State == "cancelled":
+			body = append(body, "  "+dimSt.Render(line))
+		default:
+			body = append(body, "  "+errSt.Render(line))
 		}
-		b.WriteString(m.bar.ViewAs(m.prog.Fraction()) + "  " + lbl + "\n\n")
-	} else if m.running {
-		b.WriteString(dimSt.Render("running ...") + "\n\n")
 	}
-	b.WriteString(m.vp.View() + "\n")
+	return m.screen(titleSt.Render("Render jobs"), body, cursorLine,
+		m.footer("j/k move  enter/a attach  x cancel  esc back"))
+}
+
+// attachView shows a job known only from `podcast jobs`: live progress and its log tail.
+func (m model) attachView() string {
+	j, ok := jobByID(m.jobs, m.attach)
+	if !ok {
+		return titleSt.Render("job "+m.attach) + "\n\n" + dimSt.Render("job not found (pruned?)  esc back")
+	}
+	frac := 0.0
+	if j.Total > 0 {
+		frac = float64(j.Done) / float64(j.Total)
+	}
+	if j.State == "done" {
+		frac = 1
+	}
+	lbl := fmt.Sprintf("%s: %d/%d", orDash(j.Lesson), j.Done, j.Total)
+	if j.Section != "" {
+		lbl += " [" + j.Section + "]"
+	}
+	if j.Running() && j.ETASeconds != nil {
+		lbl += ", " + fmtETA(*j.ETASeconds) + " left"
+	}
+	header := titleSt.Render(clip("job "+j.ID, m.width)) + "\n" +
+		clip(m.bar.ViewAs(frac)+"  "+lbl, m.width) + "\n"
+	var body []string
+	for _, l := range j.LogTail {
+		body = append(body, clip(l, m.width))
+	}
+	foot := "x cancel  esc back (render keeps running)  q quit"
 	switch {
-	case m.running:
-		b.WriteString(dimSt.Render("x cancel  up/down scroll"))
-	case m.jobErr != "":
-		b.WriteString(errSt.Render("failed: "+m.jobErr) + "  " + dimSt.Render("esc back"))
+	case j.Running():
+	case j.Error != "":
+		foot = errSt.Render(clip(j.State+": "+j.Error, m.width)) + "  esc back  q quit"
 	default:
-		b.WriteString(okSt.Render("finished") + "  " + dimSt.Render("esc back"))
+		foot = okSt.Render(j.State) + "  esc back  q quit"
 	}
-	return b.String()
+	return m.screen(header, body, len(body), m.footer(foot))
+}
+
+func (m model) jobView() string {
+	if m.attach == "" && m.pend != nil {
+		return titleSt.Render(clip(m.pend.title, m.width)) + "\n\n" + dimSt.Render("starting ...  esc back (the render keeps running)")
+	}
+	return m.attachView()
 }
 
 func main() {

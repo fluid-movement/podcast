@@ -167,10 +167,30 @@ func (r *Runner) Preview(voice, text string) (string, error) {
 	return path, nil
 }
 
+// Detached is a command running in its own session with no pipes to the TUI,
+// so it survives the TUI quitting. Wait reaps it and returns its exit error.
+type Detached struct {
+	Pid  int
+	Wait func() error
+}
+
+// StartDetached runs a command with stdio on /dev/null in a new session.
+func (r *Runner) StartDetached(args ...string) (*Detached, error) {
+	full := append(append([]string{}, r.Argv[1:]...), args...)
+	cmd := exec.Command(r.Argv[0], full...)
+	cmd.Dir = r.Root
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	return &Detached{Pid: cmd.Process.Pid, Wait: cmd.Wait}, nil
+}
+
 // Stream is a running long command; lines arrive on Lines until it is closed.
 type Stream struct {
 	Lines  chan StreamLine
 	Cancel context.CancelFunc
+	Pid    int // process id of the command (0 if it failed to start)
 }
 
 // StreamLine is one output line, or the final message (Done) with the exit error.
@@ -188,10 +208,14 @@ func (r *Runner) Start(args ...string) *Stream {
 	cmd := r.command(ctx, args...)
 	stdout, _ := cmd.StdoutPipe()
 	stderr, _ := cmd.StderrPipe()
+	startErr := cmd.Start()
+	if startErr == nil {
+		s.Pid = cmd.Process.Pid
+	}
 	go func() {
 		defer close(s.Lines)
-		if err := cmd.Start(); err != nil {
-			s.Lines <- StreamLine{Done: true, Err: err}
+		if startErr != nil {
+			s.Lines <- StreamLine{Done: true, Err: startErr}
 			return
 		}
 		done := make(chan struct{}, 2)
