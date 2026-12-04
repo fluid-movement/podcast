@@ -1,0 +1,3 @@
+- [ ] podcast set <lesson> tts.temperature=abc exits 1 and leaves the file unchanged
+- [ ] check reports out-of-range values (e.g. temperature <= 0, max_wer > 1, negative pauses) with the key name
+- [ ] uv run pytest passes with new tests for the type checks

@@ -252,3 +252,7 @@ def install_skill(dest: Annotated[Optional[Path], typer.Option(help="Skills fold
         raise typer.Exit(1)
     target.symlink_to(src)
     print(f"linked {target} → {src}")
+
+
+if __name__ == "__main__":
+    app()

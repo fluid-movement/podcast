@@ -235,8 +235,46 @@ def apply_pronunciations(text: str, table: dict[str, str]) -> str:
 
 # ---------- validation & status ----------
 
-def check_lesson(lesson: Lesson) -> list[str]:
+# (key path, type, min, max) for numeric settings; min/max are inclusive, None = unbounded.
+NUMERIC_SETTINGS = [
+    ("tts.temperature", float, 0.01, 2.0),
+    ("tts.seed", int, 0, None),
+    ("tts.max_chunk_chars", int, 80, 2000),
+    ("check.max_wer", float, 0.0, 1.0),
+    ("check.retries", int, 0, 10),
+    ("audio.sentence_pause", float, 0.0, 5.0),
+    ("audio.paragraph_pause", float, 0.0, 10.0),
+    ("audio.section_pause", float, 0.0, 10.0),
+    ("audio.loudness", float, -40.0, -5.0),
+]
+
+
+def check_settings(config: dict) -> list[str]:
+    """Type and range problems in the effective settings."""
     problems = []
+    for path, typ, lo, hi in NUMERIC_SETTINGS:
+        node = config
+        for part in path.split("."):
+            node = node.get(part) if isinstance(node, dict) else None
+        if node is None:
+            continue
+        ok_type = isinstance(node, (int, float)) and not isinstance(node, bool)
+        if typ is int:
+            ok_type = ok_type and float(node).is_integer()
+        if not ok_type:
+            problems.append(f"{path} must be {'a whole number' if typ is int else 'a number'}, got {node!r}")
+            continue
+        if (lo is not None and node < lo) or (hi is not None and node > hi):
+            rng = f"between {lo} and {hi}" if hi is not None else f"at least {lo}"
+            problems.append(f"{path} must be {rng}, got {node}")
+    for key in ("voice", "language"):
+        if key in config and not isinstance(config[key], str):
+            problems.append(f"{key} must be a text value, got {config[key]!r}")
+    return problems
+
+
+def check_lesson(lesson: Lesson) -> list[str]:
+    problems = [f"{lesson.notes.name}: {p}" for p in check_settings(lesson.config)]
     unknown = set(lesson.meta) - LESSON_KEYS
     if unknown:
         problems.append(f"{lesson.notes.name}: unknown frontmatter keys: {', '.join(sorted(unknown))}")
