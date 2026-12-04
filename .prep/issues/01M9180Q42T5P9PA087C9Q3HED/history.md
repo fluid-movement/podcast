@@ -1,0 +1,1 @@
+- 2026-12-04T19:23:19Z claude-code: Implemented, ready for check: render now records build/jobs/<id>.json and .log with per-lesson locks, crash detection and SIGTERM cancel, plus `podcast jobs` and `podcast cancel`; pytest passes with TTS mocked.

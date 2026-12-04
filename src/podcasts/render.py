@@ -125,7 +125,7 @@ def render_lesson(lesson: Lesson, log=print, emit=None) -> Path:
                                on_retry=lambda attempt, wer, n=done: emit(
                                    "retry", lesson=lesson.slug, index=n, attempt=attempt, wer=round(wer, 3)))
             samples, chunk_sr = read_wav(wav)
-            emit("chunk", lesson=lesson.slug, index=done, total=len(speech), cached=info["cached"],
+            emit("chunk", lesson=lesson.slug, index=done, total=len(speech), cached=info["cached"], section=sec.title,
                  seconds_audio=round(len(samples) / chunk_sr, 2))
             if sr is None:
                 sr = chunk_sr

@@ -1,0 +1,25 @@
+"""`podcast` with TTS, Whisper and ffmpeg mocked; each chunk sleeps PODCAST_FAKE_SLEEP seconds."""
+
+import os
+import sys
+import time
+
+import numpy as np
+
+from podcasts import render as render_mod
+from podcasts.cli import app
+
+
+def fake_synth(model_id, text, ref_wav, ref_text, temperature, seed, language):
+    time.sleep(float(os.environ.get("PODCAST_FAKE_SLEEP", "0")))
+    return np.sin(np.arange(12000) / 20).astype(np.float32) * 0.3, 24000
+
+
+render_mod._synth = fake_synth
+render_mod.transcribe = lambda path, model_id=None: "x"
+render_mod.word_error_rate = lambda expected, heard: 0.0
+render_mod._encode = lambda wav, out, *a, **k: (out.parent.mkdir(parents=True, exist_ok=True),
+                                                out.write_bytes(b"mp3"))
+os.environ["PODCAST_NO_AWAKE"] = "1"
+sys.argv[0] = "podcast"
+app()

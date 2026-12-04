@@ -6,6 +6,7 @@ import contextlib
 import json
 import os
 import shutil
+import signal
 import sys
 from contextlib import contextmanager
 from pathlib import Path
@@ -146,36 +147,102 @@ def render(paths: Paths = None,
     # Re-exec under `awake run` before touching file descriptors: an exec inherits them.
     _stay_awake("podcast-render")
 
-    with contextlib.ExitStack() as stack:
-        events_out = stack.enter_context(_stdout_to_stderr()) if progress_json else sys.stdout
+    from .jobs import Job, LessonBusy
 
-        def emit(event: str, **fields) -> None:
-            if progress_json:
-                events_out.write(json.dumps({"event": event, **fields}) + "\n")
-                events_out.flush()
+    try:
+        job = Job(todo[0].root, todo)
+    except LessonBusy as e:
+        typer.secho(f"error: {e}", fg="red", err=True)
+        raise typer.Exit(1)
 
-        from .render import render_lesson
-        from .scriptgen import generate_script
+    def on_term(signum, frame):  # `podcast cancel` sends SIGTERM
+        job.log("cancelled")
+        job.finish("cancelled")
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(128 + signum)
 
-        failed = 0
-        for lesson in todo:
-            log = lambda m, s=lesson.slug: print(f"[{s}] {m}", flush=True)  # noqa: E731  (stderr in JSON mode)
-            try:
-                if not lesson.script_path.exists():
-                    generate_script(lesson, log=log)
-                    emit("script_written", lesson=lesson.slug)
-                elif lesson_status(lesson)["state"] == "script-outdated":
-                    log("note: notes changed since the script was written (podcast script --force to rewrite)")
-                problems = check_lesson(lesson)
-                if problems:
-                    raise RuntimeError("fix these first:\n  " + "\n  ".join(problems))
-                out = render_lesson(lesson, log=log, emit=emit)
-                log(f"done → {out.relative_to(lesson.root)}")
-            except Exception as e:  # keep going with the other lessons
-                failed += 1
-                emit("error", lesson=lesson.slug, message=str(e))
-                typer.secho(f"[{lesson.slug}] failed: {e}", fg="red", err=True)
+    try:
+        signal.signal(signal.SIGTERM, on_term)
+    except ValueError:  # not the main thread
+        pass
+
+    state = "failed"
+    try:
+        with contextlib.ExitStack() as stack:
+            events_out = stack.enter_context(_stdout_to_stderr()) if progress_json else sys.stdout
+
+            def emit(event: str, **fields) -> None:
+                job.event(event, **fields)
+                if progress_json:
+                    events_out.write(json.dumps({"event": event, **fields}) + "\n")
+                    events_out.flush()
+
+            from .render import render_lesson
+            from .scriptgen import generate_script
+
+            failed = 0
+            for lesson in todo:
+                def log(m, s=lesson.slug):  # stderr in JSON mode
+                    print(f"[{s}] {m}", flush=True)
+                    job.log(f"[{s}] {m}")
+
+                try:
+                    if not lesson.script_path.exists():
+                        generate_script(lesson, log=log)
+                        emit("script_written", lesson=lesson.slug)
+                    elif lesson_status(lesson)["state"] == "script-outdated":
+                        log("note: notes changed since the script was written (podcast script --force to rewrite)")
+                    problems = check_lesson(lesson)
+                    if problems:
+                        raise RuntimeError("fix these first:\n  " + "\n  ".join(problems))
+                    out = render_lesson(lesson, log=log, emit=emit)
+                    log(f"done → {out.relative_to(lesson.root)}")
+                except Exception as e:  # keep going with the other lessons
+                    failed += 1
+                    job.log(f"[{lesson.slug}] failed: {e}")
+                    emit("error", lesson=lesson.slug, message=str(e))
+                    typer.secho(f"[{lesson.slug}] failed: {e}", fg="red", err=True)
+        state = "failed" if failed else "done"
+    finally:
+        job.finish(state)
     if failed:
+        raise typer.Exit(1)
+
+
+@app.command()
+def jobs(as_json: Annotated[bool, typer.Option("--json")] = False):
+    """List running and recent render jobs with progress, ETA and the last log lines."""
+    from .jobs import list_jobs
+
+    rows = list_jobs(find_root(Path.cwd()))
+    if as_json:
+        print(json.dumps(rows, indent=2))
+        return
+    if not rows:
+        print("no jobs")
+    colors = {"running": "yellow", "done": "green"}
+    for r in rows:
+        eta = f"  eta {r['eta_seconds'] // 60}m{r['eta_seconds'] % 60:02d}s" if r["eta_seconds"] is not None else ""
+        typer.secho(f"{r['id']}  {r['state']:<9}", fg=colors.get(r["state"], "red"), nl=False)
+        print(f" pid {r['pid']}  {r['lesson'] or ','.join(r['lessons'])}  {r['done']}/{r['total']}"
+              f"{'  [' + r['section'] + ']' if r['section'] else ''}{eta}")
+        for line in r["log_tail"]:
+            print(f"    {line}")
+
+
+@app.command()
+def cancel(job_id: Annotated[str, typer.Argument(help="Job id from `podcast jobs`")]):
+    """Stop a running render (however it was started) and mark its job cancelled."""
+    from .jobs import cancel_job
+
+    try:
+        state = cancel_job(find_root(Path.cwd()), job_id)
+    except KeyError:
+        typer.secho(f"error: no job {job_id}", fg="red", err=True)
+        raise typer.Exit(1)
+    print(f"{job_id}: {state}")
+    if state != "cancelled":
         raise typer.Exit(1)
 
 
