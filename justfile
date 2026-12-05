@@ -12,6 +12,12 @@ setup: deps install install-skill
 deps:
     uv sync
 
+# Check the tools publishing needs (rclone uploads to Cloudflare R2)
+check-tools:
+    @command -v rclone >/dev/null || { echo "rclone missing: brew install rclone"; exit 1; }
+    @command -v ffmpeg >/dev/null || { echo "ffmpeg missing: brew install ffmpeg"; exit 1; }
+    @echo "rclone and ffmpeg found"
+
 # Install `podcast` on your PATH (editable: code changes apply immediately)
 install:
     uv tool install --editable --force --python 3.12 .
@@ -35,6 +41,14 @@ script *args:
 # Render every lesson that isn't done (or the given files/folders)
 render *paths:
     uv run podcast render {{paths}}
+
+# Build site/ (feed.xml, MP3s, cover) without uploading
+feed:
+    uv run podcast feed
+
+# Build the feed and upload it to the rclone remote in podcast.yaml
+publish:
+    uv run podcast publish
 
 # Save a reference voice from a clip: just voice-add <name> <clip.wav>
 voice-add name clip:

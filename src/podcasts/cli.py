@@ -251,6 +251,57 @@ def render(paths: Paths = None,
         raise typer.Exit(1)
 
 
+def _feed_config() -> tuple[Path, dict]:
+    import yaml
+
+    try:
+        root = find_root(Path.cwd())
+        return root, yaml.safe_load((root / "podcast.yaml").read_text()) or {}
+    except (FormatError, OSError, yaml.YAMLError) as e:
+        typer.secho(f"error: {e}", fg="red", err=True)
+        raise typer.Exit(2)
+
+
+def _report(summary: dict, as_json: bool, lines: list[str]) -> None:
+    if as_json:
+        print(json.dumps(summary, indent=2))
+    else:
+        print("\n".join(lines))
+
+
+@app.command()
+def feed(as_json: Annotated[bool, typer.Option("--json")] = False):
+    """Build site/ (feed.xml, MP3s, cover) from the rendered, up-to-date episodes. Works offline."""
+    from .feed import FeedError, build_site
+
+    root, cfg = _feed_config()
+    try:
+        summary = build_site(root, cfg)
+    except FeedError as e:
+        typer.secho(f"error: {e}", fg="red", err=True)
+        raise typer.Exit(1)
+    _report(summary, as_json, [f"built {summary['site']}: {summary['episodes']} episodes "
+                               f"({summary['new_episodes']} new)", f"feed: {summary['feed_url']}"])
+
+
+@app.command()
+def publish(as_json: Annotated[bool, typer.Option("--json")] = False):
+    """Build the feed, then upload site/ to the rclone remote in podcast.yaml (publish.remote)."""
+    from .feed import FeedError, build_site, require_upload_setup, upload
+
+    root, cfg = _feed_config()
+    try:
+        remote = require_upload_setup(cfg)
+        summary = build_site(root, cfg)
+        upload(root, cfg)
+    except FeedError as e:
+        typer.secho(f"error: {e}", fg="red", err=True)
+        raise typer.Exit(1)
+    summary |= {"remote": remote, "published": True}
+    _report(summary, as_json, [f"published {summary['episodes']} episodes to {remote}",
+                               f"subscribe to: {summary['feed_url']}"])
+
+
 @app.command()
 def jobs(as_json: Annotated[bool, typer.Option("--json")] = False):
     """List running and recent render jobs with progress, ETA and the last log lines."""

@@ -135,6 +135,23 @@ func (r *Runner) Voices() ([]Voice, error) {
 	return v, json.Unmarshal(out, &v)
 }
 
+// PublishResult is the output of `podcast publish --json`.
+type PublishResult struct {
+	Episodes int    `json:"episodes"`
+	Remote   string `json:"remote"`
+	FeedURL  string `json:"feed_url"`
+}
+
+// Publish runs `podcast publish --json`: the CLI builds the feed and uploads it; the error holds its message.
+func (r *Runner) Publish() (*PublishResult, error) {
+	out, err := r.output("publish", "--json")
+	if err != nil {
+		return nil, err
+	}
+	var p PublishResult
+	return &p, json.Unmarshal(out, &p)
+}
+
 // Set runs `podcast set` (project=true edits podcast.yaml). The error text holds check problems.
 func (r *Runner) Set(file, assignment string, project bool) error {
 	args := []string{"set"}

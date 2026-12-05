@@ -15,7 +15,7 @@ episodes/<series>/NN-name.mp3        -16 LUFS, ID3 tags, one chapter per section
 ## Setup
 
 Needs macOS on Apple Silicon, [uv](https://docs.astral.sh/uv/), ffmpeg, [just](https://just.systems),
-the `claude` CLI (writes the scripts) and optionally `awake` (keeps the Mac awake while rendering).
+the `claude` CLI (writes the scripts) and optionally `awake` (keeps the Mac awake while rendering) and `rclone` (only to publish; `just check-tools`).
 
 ```
 just setup        # Python deps, `podcast` on your PATH, the podcast-lesson agent skill
@@ -38,6 +38,57 @@ Or ask Claude Code to plan a series: the `podcast-lesson` skill asks what you kn
 plan and lesson notes, validates them and starts the render.
 
 Rendering is cached per paragraph: edit a sentence in a script and only that paragraph is re-rendered.
+
+## Publish to your phone
+
+`podcast publish` builds one podcast feed for all lessons and uploads it to a public Cloudflare R2
+bucket with rclone. No server runs anywhere; R2 serves static files. Your podcast app subscribes to
+the feed URL and keeps its own per-episode position and Up Next queue.
+
+```
+podcast feed       # build site/ (feed.xml, MP3s, cover) offline; only up-to-date lessons are included
+podcast publish    # feed, then upload site/ (MP3s and cover first, feed.xml last); also `just publish`
+```
+
+In the TUI press `p` to publish. Publish is explicit: rendering never uploads.
+
+One-time setup:
+
+1. Create a free [Cloudflare](https://dash.cloudflare.com) account and open **R2 Object Storage**
+   (it asks for a payment method; the free tier covers a few GB).
+2. Create a bucket, e.g. `lessons`.
+3. Bucket **Settings > Public access > R2.dev subdomain > Allow Access**. Copy the public URL
+   (`https://pub-<id>.r2.dev`). It is the `base_url`.
+4. R2 **Manage API tokens > Create API token**, permission *Object Read & Write*, limited to that
+   bucket. Note the access key id, secret access key and the account's S3 endpoint
+   (`https://<account-id>.r2.cloudflarestorage.com`).
+5. Install rclone (`brew install rclone`) and run `rclone config`: new remote named `r2`, storage
+   `s3`, provider `Cloudflare`, paste the keys and the endpoint. Set `no_check_bucket = true` in
+   `~/.config/rclone/rclone.conf` under `[r2]` (tokens limited to one bucket cannot create buckets).
+   Credentials stay in rclone's config, never in this repo. Test with `rclone lsd r2:`.
+6. Fill the `publish:` block in `podcast.yaml`:
+
+   ```yaml
+   publish:
+     remote: r2:lessons                    # rclone remote:bucket (a sub-path like r2:lessons/feed works too)
+     base_url: https://pub-<id>.r2.dev     # public URL of that bucket/path
+     title: Audio Lessons                  # optional; also printed on the generated cover
+     description: Audio lessons generated from my own notes.
+     author: Me                            # optional; defaults to audio.artist
+     cover: null                           # optional square image (1400x1400+); else generated
+   ```
+
+   `podcast check` validates these keys. A lesson may set `description:` in its frontmatter; without
+   it the episode description lists the script's chapter headings.
+7. `podcast publish`, then in Pocket Casts: **Discover > search field > paste
+   `<base_url>/feed.xml`** (or Profile > Settings > Import / add by URL) and subscribe. Any other
+   podcast app that takes a feed URL works the same way.
+
+How it behaves: episodes are `<series> <n>: <title>`; the GUID is series plus lesson file name, so a
+re-render replaces the episode. The audio file name carries a content hash, so apps fetch the new
+audio after a re-render. The first publish date of each episode is kept in `site/.published.json`
+(gitignored, never uploaded); delete `site/` and episodes get new dates. Old audio files are not
+deleted from the bucket; remove them in the Cloudflare dashboard if you care.
 
 ## Lesson notes
 
@@ -69,6 +120,7 @@ Any setting in `podcast.yaml` (voice, tts, check, audio, script) can be overridd
 | `voices/` | reference voices: `<name>.wav` + exact transcript `<name>.txt` |
 | `lessons/` | notes and scripts (versioned) |
 | `episodes/`, `build/` | generated audio and chunk cache (not versioned) |
+| `site/` | built podcast feed, MP3s and cover for upload (not versioned) |
 | `skills/podcast-lesson/` | Claude Code skill |
 | `tui/` | Go terminal UI |
 | `scripts/` | model comparison: renders a sample with every candidate model into `out/` |

@@ -12,6 +12,9 @@ import (
 const fakePodcast = `#!/bin/sh
 case "$1" in
 status) echo '[{"notes":"lessons/s/01-a.md","script":null,"audio":null,"title":"A","series":"S","state":"needs-script","problems":["x"]}]' ;;
+publish)
+  if [ -n "$FAKE_PUBLISH_FAIL" ]; then echo "error: rclone is not installed" >&2; exit 1; fi
+  echo '{"episodes":3,"remote":"r2:lessons","feed_url":"https://x/feed.xml","published":true}' ;;
 render)
   echo '{"event":"lesson_start","lesson":"01-a","total_chunks":2}'
   echo 'chunk 1/2' >&2
@@ -62,6 +65,18 @@ func TestStatusAndStream(t *testing.T) {
 	}
 	if events != 4 || logs != 1 || last.Err != nil {
 		t.Fatalf("events=%d logs=%d err=%v", events, logs, last.Err)
+	}
+}
+
+func TestPublish(t *testing.T) {
+	r := fakeRunner(t)
+	res, err := r.Publish()
+	if err != nil || res.Episodes != 3 || res.Remote != "r2:lessons" || res.FeedURL != "https://x/feed.xml" {
+		t.Fatalf("publish: %+v %v", res, err)
+	}
+	t.Setenv("FAKE_PUBLISH_FAIL", "1")
+	if _, err := r.Publish(); err == nil || !strings.Contains(err.Error(), "rclone is not installed") {
+		t.Fatalf("expected the CLI's error message, got %v", err)
 	}
 }
 

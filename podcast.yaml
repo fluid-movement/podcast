@@ -29,3 +29,11 @@ audio:
 pronunciations: pronunciations.yaml
 output_dir: episodes
 build_dir: build
+
+publish:                              # `podcast publish`: see README, "Publish to your phone"
+  remote: null                        # rclone destination, e.g. r2:lessons
+  base_url: null                      # public URL of that bucket, e.g. https://pub-xxxx.r2.dev
+  title: Audio Lessons                # feed title (also on the generated cover)
+  description: Audio lessons generated from my own notes.
+  author: null                        # defaults to audio.artist
+  cover: null                         # square image, 1400x1400 or more; null = generated from the title

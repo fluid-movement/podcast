@@ -18,7 +18,7 @@ PAUSE_RE = re.compile(r"^\[pause\s+(\d+(?:\.\d+)?)s\]$")
 # Frontmatter keys a lesson may set. Anything else is reported by `podcast check`.
 LESSON_KEYS = {
     "title", "series", "episode", "voice", "format", "length", "audience", "prompt",
-    "pronounce", "language", "tts", "check", "audio", "script",
+    "pronounce", "language", "tts", "check", "audio", "script", "description",
 }
 FORMATS = {"lecture"}  # "dialogue" later
 
@@ -249,9 +249,11 @@ NUMERIC_SETTINGS = [
 ]
 
 
-def check_settings(config: dict) -> list[str]:
+def check_settings(config: dict, root: Path | None = None) -> list[str]:
     """Type and range problems in the effective settings."""
-    problems = []
+    from .feed import check_publish
+
+    problems = check_publish(config, root)
     for path, typ, lo, hi in NUMERIC_SETTINGS:
         node = config
         for part in path.split("."):
@@ -274,7 +276,7 @@ def check_settings(config: dict) -> list[str]:
 
 
 def check_lesson(lesson: Lesson) -> list[str]:
-    problems = [f"{lesson.notes.name}: {p}" for p in check_settings(lesson.config)]
+    problems = [f"{lesson.notes.name}: {p}" for p in check_settings(lesson.config, lesson.root)]
     unknown = set(lesson.meta) - LESSON_KEYS
     if unknown:
         problems.append(f"{lesson.notes.name}: unknown frontmatter keys: {', '.join(sorted(unknown))}")
@@ -283,6 +285,9 @@ def check_lesson(lesson: Lesson) -> list[str]:
     fmt = lesson.meta.get("format", "lecture")
     if fmt not in FORMATS:
         problems.append(f"{lesson.notes.name}: format '{fmt}' not supported (use: {', '.join(sorted(FORMATS))})")
+    if "description" in lesson.meta and not (isinstance(lesson.meta["description"], str)
+                                             and lesson.meta["description"].strip()):
+        problems.append(f"{lesson.notes.name}: description must be non-empty text")
     if "pronounce" in lesson.meta and not isinstance(lesson.meta["pronounce"], dict):
         problems.append(f"{lesson.notes.name}: pronounce must be a mapping of word: spoken form")
     if not lesson.body.strip():

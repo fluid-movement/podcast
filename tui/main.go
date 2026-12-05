@@ -76,6 +76,10 @@ type (
 	busyMsg struct {
 		id string
 	}
+	publishMsg struct {
+		res *PublishResult
+		err error
+	}
 	exitedMsg struct {
 		pid  int
 		err  error
@@ -209,6 +213,11 @@ func (m model) startScript(args ...string) tea.Cmd {
 	}
 }
 
+// startPublish runs `podcast publish`; the upload can take a while, so it runs as a command.
+func (m model) startPublish() tea.Cmd {
+	return func() tea.Msg { r, err := m.run.Publish(); return publishMsg{r, err} }
+}
+
 func (m *model) say(s string, isErr bool) { m.flash, m.flashE = s, isErr }
 
 // --- update ---
@@ -224,6 +233,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			m.lessons = msg.lessons
 			m.cursor = min(m.cursor, max(len(m.lessons)-1, 0))
+		}
+	case publishMsg:
+		if msg.err != nil {
+			m.say("publish failed: "+msg.err.Error(), true)
+		} else {
+			m.say(fmt.Sprintf("published %d episodes to %s  feed: %s", msg.res.Episodes, msg.res.Remote, msg.res.FeedURL), false)
 		}
 	case jobsMsg:
 		// poll again a second after this reply, so slow calls never pile up
@@ -434,6 +449,9 @@ func (m model) listKey(s string) (tea.Model, tea.Cmd) {
 		}
 	case "R":
 		return m, m.startRender("render all pending lessons", "")
+	case "p":
+		m.say("publishing ...", false)
+		return m, m.startPublish()
 	case "g", "G":
 		if ok {
 			args := []string{"script", l.Notes}
@@ -691,7 +709,7 @@ func (m model) listView() string {
 		}
 	}
 	return m.screen(titleSt.Render("Lessons"), body, cursorLine,
-		m.footer("j/k move  enter details  r render  R render all pending  a attach  J jobs  g script  G script --force  v voices  u refresh  q quit"))
+		m.footer("j/k move  enter details  r render  R render all pending  a attach  J jobs  g script  G script --force  p publish feed  v voices  u refresh  q quit"))
 }
 
 func orDash(s string) string {
