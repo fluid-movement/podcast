@@ -8,3 +8,6 @@ out/
 .claude/worktrees/
 bin/
 *.log
+# lesson content is user data, not part of the app
+lessons/
+site/
