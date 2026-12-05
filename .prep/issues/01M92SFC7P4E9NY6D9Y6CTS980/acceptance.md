@@ -1,0 +1,8 @@
+- [ ] podcast feed builds site/ with feed.xml, the up-to-date episode MP3s and a square cover of at least 1400x1400, without network access
+- [ ] feed.xml is valid RSS 2.0 with itunes namespace: channel title, author, description, image, language, explicit false, type episodic; one item per rendered lesson with series-prefixed title, description, absolute audio/mpeg enclosure with byte length, itunes:duration and a GUID
+- [ ] Re-rendering a lesson and rebuilding keeps its GUID and pubDate but changes its enclosure URL; a new lesson gets a new pubDate; pubDate state is not in git
+- [ ] podcast publish uploads to the configured rclone remote, skipping unchanged files and uploading feed.xml last; it fails with a clear message when remote/base_url are unset or rclone is missing
+- [ ] podcast check validates the new publish settings and the optional lesson description key
+- [ ] The TUI has a publish key that runs podcast publish via the CLI and shows success or the error; footer hints list it
+- [ ] README documents the one-time R2, rclone and Pocket Casts setup; justfile has a publish recipe
+- [ ] Tests cover feed contents, stable GUID/pubDate and publish ordering without network; uv run pytest and go test/vet in tui pass
