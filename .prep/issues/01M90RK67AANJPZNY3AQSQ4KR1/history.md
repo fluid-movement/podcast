@@ -1,1 +1,3 @@
 - 2026-12-04T16:07:15Z claude-code: Rendered 5 lecturer_male description variants (lm_base, lm_expressive, lm_storyteller, lm_mentor, lm_radio) into out/qwen3-lecturer-variants/. Clone consistency verified on lesson 1: 47 chunks cloned from voices/lecturer_male, max WER 0.08, no retries. Waiting for the user to pick a reference voice.
+
+- 2026-12-05T10:36:19Z claude-code: User likes several qwen3-lecturer-variants, e.g. lm_storyteller. Saved as voice 'storyteller' (15s clip). Clone-consistency render: Elasticsearch lesson 2 (53 chunks, 14.4 min) rendered with voice: storyteller; 52/53 chunks under WER 0.12 (one at 0.16 on 'edge n-grams', likely a Whisper spelling mismatch). Awaiting user listening verdict on consistency.

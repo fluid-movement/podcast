@@ -1,0 +1,1 @@
+Welcome back! Today we're looking at how Elasticsearch actually finds your documents. At its heart is the inverted index. Instead of mapping each document to the words it contains, it maps every word to the list of documents that contain it.
