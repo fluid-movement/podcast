@@ -13,7 +13,7 @@ from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
 from pathlib import Path
 
-from .project import FormatError, Lesson, _slug, find_lessons, lesson_status, parse_script
+from .project import FormatError, collision_error, Lesson, _slug, find_lessons, lesson_status, parse_script
 
 SITE_DIR = "site"
 STATE_FILE = ".published.json"   # pubDate per episode; lives in site/ but is never uploaded
@@ -128,9 +128,12 @@ def collect_episodes(root: Path) -> list[Episode]:
     lessons_dir = root / "lessons"
     if not lessons_dir.is_dir():
         return []
+    loaded = [Lesson.load(path) for path in find_lessons([lessons_dir])]
+    clash = collision_error(loaded)
+    if clash:
+        raise FormatError(clash)
     episodes = []
-    for path in find_lessons([lessons_dir]):
-        lesson = Lesson.load(path)
+    for lesson in loaded:
         if lesson_status(lesson)["state"] != "done":
             continue
         audio = lesson.out_path

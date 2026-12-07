@@ -236,3 +236,129 @@ def test_publish_to_local_rclone_destination(project, tmp_path_factory):
     assert res.exit_code == 0, res.output
     assert (dest / "feed.xml").exists() and list((dest / "episodes").rglob("*.mp3"))
     assert not (dest / ".published.json").exists()
+
+
+# ---------- stable identity and status ----------
+
+def _status(lesson_path) -> str:
+    from podcasts.project import lesson_status
+    return lesson_status(Lesson.load(lesson_path))["state"]
+
+
+def _set_hash(lesson: Lesson, value: str) -> None:
+    lesson.script_path.write_text(f"---\nnotes_hash: {value}\n---\n\n## A\n\nHello there.\n")
+    (lesson.build_dir / "rendered.hash").write_text(render_hash(lesson))
+
+
+def test_feed_only_edit_keeps_lesson_done(project):
+    lesson = _lesson(project, "01-a", "A", 1, b"mp3")
+    _set_hash(lesson, lesson.notes_hash)
+    assert _status(lesson.notes) == "done"
+    lesson.notes.write_text(lesson.notes.read_text().replace("episode: 1\n", "episode: 1\ndescription: Hi\n"))
+    assert _status(lesson.notes) == "done"
+    lesson.notes.write_text(lesson.notes.read_text().replace("Notes &", "Other notes &"))
+    assert _status(lesson.notes) == "script-outdated"
+
+
+def test_script_key_edit_makes_script_outdated(project):
+    lesson = _lesson(project, "01-a", "A", 1, b"mp3")
+    _set_hash(lesson, lesson.notes_hash)
+    lesson.notes.write_text(lesson.notes.read_text().replace('title: "A"', 'title: "B"'))
+    assert _status(lesson.notes) == "script-outdated"
+
+
+def test_legacy_notes_hash_still_accepted(project):
+    lesson = _lesson(project, "01-a", "A", 1, b"mp3")
+    _set_hash(lesson, lesson.legacy_notes_hash)
+    assert _status(lesson.notes) == "done"
+
+
+def test_legacy_script_migrates_and_survives_description_edit(project):
+    lesson = _lesson(project, "01-a", "A", 1, b"mp3")
+    _set_hash(lesson, lesson.legacy_notes_hash)
+    body = lesson.script_path.read_text().split("---\n", 2)[2]
+    assert _status(lesson.notes) == "done"  # migrates on read
+    text = lesson.script_path.read_text()
+    assert f"notes_hash: {lesson.notes_hash}" in text and text.split("---\n", 2)[2] == body
+    lesson.notes.write_text(lesson.notes.read_text().replace("episode: 1\n", "episode: 1\ndescription: Hi\n"))
+    assert _status(lesson.notes) == "done"
+
+
+def test_render_stamp_uses_inputs_at_render_start(project, monkeypatch):
+    from podcasts import render as render_mod
+    from podcasts.project import lesson_status
+
+    lesson = _lesson(project, "01-a", "A", 1, b"mp3")
+    before = render_hash(lesson)
+
+    def synth(model_id, text, ref_wav, ref_text, temperature, seed, language):
+        import numpy as np
+        lesson.script_path.write_text(lesson.script_path.read_text() + "\nAn edit during the render.\n")
+        return np.zeros(2400, dtype="float32"), 24000
+
+    monkeypatch.setattr(render_mod, "_synth", synth)
+    monkeypatch.setattr(render_mod, "transcribe", lambda path, model_id=None: "x")
+    monkeypatch.setattr(render_mod, "word_error_rate", lambda a, b: 0.0)
+    monkeypatch.setattr(render_mod, "_encode", lambda wav, out, *a, **k: out.write_bytes(b"mp3"))
+    render_mod.render_lesson(lesson, log=lambda m: None)
+    assert (lesson.build_dir / "rendered.hash").read_text() == before
+    assert lesson_status(Lesson.load(lesson.notes))["state"] == "audio-outdated"
+
+
+def test_slug_transliterates_accents_and_keeps_ascii():
+    from podcasts.project import _slug
+    assert _slug("Élastic") == "elastic"
+    assert _slug("Café Münch") == "cafe-munch"
+    assert _slug("Elasticsearch") == "elasticsearch"
+    assert _slug("Foo  Bar!") == "foo-bar"
+    assert _slug("日本語") == "misc"
+
+
+def _plain(root: Path, rel: str, series: str, extra: str = "") -> Path:
+    path = root / "lessons" / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"---\ntitle: T\nseries: {series}\n{extra}---\n\nBody.\n")
+    return path
+
+
+def _check_json(root: Path):
+    res = runner.invoke(app, ["check", "--json"])
+    return res, json.loads(res.stdout)
+
+
+def test_check_reports_collisions_naming_both_files(project):
+    _plain(project, "a/01-x.md", "Foo Bar")
+    _plain(project, "b/01-x.md", "foo-bar")
+    _plain(project, "c/02-y.md", "日本語")
+    _plain(project, "d/02-y.md", "中文")
+    res, out = _check_json(project)
+    assert res.exit_code == 1
+    msgs = " ".join(out["lessons/a/01-x.md"])
+    assert "lessons/b/01-x.md" in msgs and "01-x.md" in msgs
+    assert any("lessons/c/02-y.md" in m for m in out["lessons/d/02-y.md"])
+
+
+def test_render_and_feed_refuse_collisions(project):
+    _plain(project, "a/01-x.md", "Foo Bar")
+    _plain(project, "b/01-x.md", "foo-bar")
+    res = runner.invoke(app, ["render"])
+    assert res.exit_code == 1 and "lessons/a/01-x.md" in res.output + (res.stderr or "")
+    with pytest.raises(feed_mod.FeedError, match="collide"):
+        _build(project)
+
+
+def test_check_rejects_bad_episodes(project):
+    for i, v in enumerate(['"1"', "1.0", "true", "0", "-2"]):
+        _plain(project, f"s{i}/01-x.md", f"S{i}", f"episode: {v}\n")
+    _plain(project, "ok/01-x.md", "Ok", "episode: 3\n")
+    _, out = _check_json(project)
+    for i in range(5):
+        assert any("episode must be" in p for p in out[f"lessons/s{i}/01-x.md"]), i
+    assert not any("episode" in p for p in out["lessons/ok/01-x.md"])
+
+
+def test_check_warns_about_duplicate_episodes(project):
+    _plain(project, "s/01-a.md", "S", "episode: 1\n")
+    _plain(project, "s/02-b.md", "S", "episode: 1\n")
+    _, out = _check_json(project)
+    assert any("episode 1 more than once" in w for w in out["_warnings"])

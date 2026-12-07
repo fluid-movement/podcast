@@ -17,8 +17,10 @@ import typer
 # hf-xet downloads stall silently on this connection; plain HTTP times out and retries instead.
 os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
 
-from .project import (FormatError, Lesson, check_lesson, config_report, find_lessons, find_root,
-                      lesson_status, set_values)
+from .project import (
+    FormatError, Lesson, check_lesson, collision_error, config_report, episode_warnings, find_lessons,
+    find_root, lesson_collisions, lesson_status, set_values,
+)
 
 app = typer.Typer(no_args_is_help=True, add_completion=False,
                   help="Turn markdown lesson notes into audio lessons with local TTS.")
@@ -41,6 +43,19 @@ def _load(paths: list[Path] | None) -> list[Lesson]:
     except FormatError as e:
         typer.secho(f"error: {e}", fg="red", err=True)
         raise typer.Exit(2)
+
+
+def _project_lessons(lessons: list[Lesson]) -> list[Lesson]:
+    """Every lesson of the project (collisions can involve lessons outside the paths asked for)."""
+    if not lessons:
+        return lessons
+    root = lessons[0].root
+    try:
+        everyone = [Lesson.load(p) for p in find_lessons([root / "lessons"])] if (root / "lessons").is_dir() else []
+    except FormatError:
+        return lessons
+    mine = {les.notes for les in lessons}
+    return lessons + [les for les in everyone if les.notes not in mine]
 
 
 def _stay_awake(name: str) -> None:
@@ -70,9 +85,13 @@ def status(paths: Paths = None, as_json: Annotated[bool, typer.Option("--json")]
 @app.command()
 def check(paths: Paths = None, as_json: Annotated[bool, typer.Option("--json")] = False):
     """Validate lesson frontmatter, scripts and voices. Exits 1 if anything is wrong."""
-    results = {str(lesson.notes.relative_to(lesson.root)): check_lesson(lesson) for lesson in _load(paths)}
+    lessons = _load(paths)
+    collisions = lesson_collisions(_project_lessons(lessons))
+    results = {str(lesson.notes.relative_to(lesson.root)): check_lesson(lesson) + collisions.get(lesson.notes, [])
+               for lesson in lessons}
+    warnings = episode_warnings(_project_lessons(lessons))
     if as_json:
-        print(json.dumps(results, indent=2))
+        print(json.dumps(results | ({"_warnings": warnings} if warnings else {}), indent=2))
     else:
         for name, problems in results.items():
             if problems:
@@ -81,6 +100,8 @@ def check(paths: Paths = None, as_json: Annotated[bool, typer.Option("--json")] 
                     print(f"    {p}")
             else:
                 typer.secho(f"✓ {name}", fg="green")
+        for w in warnings:
+            typer.secho(f"warning: {w}", fg="yellow")
     if any(results.values()):
         raise typer.Exit(1)
 
@@ -179,6 +200,10 @@ def render(paths: Paths = None,
                "--progress-json", help="Print progress as JSON lines on stdout (logs go to stderr)")] = False):
     """Write missing scripts, render audio and assemble the MP3 for each lesson that isn't done."""
     lessons = _load(paths)
+    clash = collision_error(_project_lessons(lessons))
+    if clash:
+        typer.secho(f"error: {clash}", fg="red", err=True)
+        raise typer.Exit(1)
     todo = [lesson for lesson in lessons if force or lesson_status(lesson)["state"] != "done"]
     if not todo:
         print("everything is up to date", file=sys.stderr if progress_json else sys.stdout)

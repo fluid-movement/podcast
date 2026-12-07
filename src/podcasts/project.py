@@ -6,6 +6,7 @@ import copy
 import hashlib
 import io
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -20,6 +21,8 @@ LESSON_KEYS = {
     "title", "series", "episode", "voice", "format", "length", "audience", "prompt",
     "pronounce", "language", "tts", "check", "audio", "script", "description",
 }
+# Frontmatter keys that feed the script prompt (scriptgen.build_brief) and so decide "script-outdated".
+SCRIPT_KEYS = ("title", "series", "episode", "prompt", "audience", "length", "format", "language")
 FORMATS = {"lecture"}  # "dialogue" later
 
 
@@ -113,6 +116,16 @@ class Lesson:
 
     @property
     def notes_hash(self) -> str:
+        """Hash of what the script is generated from: the body and the frontmatter keys scriptgen uses.
+
+        Feed-only keys (description) and audio-only keys (voice, tts, audio, pronounce; see render_hash)
+        are left out so editing them does not make the script outdated."""
+        keys = {k: self.meta.get(k) for k in SCRIPT_KEYS}
+        return sha(yaml.safe_dump(keys, sort_keys=True), self.body)
+
+    @property
+    def legacy_notes_hash(self) -> str:
+        """The hash scripts carried before notes_hash narrowed down: the whole notes file."""
         return sha(self.notes.read_text())
 
     @property
@@ -133,6 +146,7 @@ class Lesson:
 
 
 def _slug(s: str) -> str:
+    s = "".join(c for c in unicodedata.normalize("NFKD", s) if not unicodedata.combining(c))
     return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-") or "misc"
 
 
@@ -285,6 +299,10 @@ def check_lesson(lesson: Lesson) -> list[str]:
     fmt = lesson.meta.get("format", "lecture")
     if fmt not in FORMATS:
         problems.append(f"{lesson.notes.name}: format '{fmt}' not supported (use: {', '.join(sorted(FORMATS))})")
+    if "episode" in lesson.meta:
+        ep = lesson.meta["episode"]
+        if isinstance(ep, bool) or not isinstance(ep, int) or ep < 1:
+            problems.append(f"{lesson.notes.name}: episode must be a whole number of 1 or more, got {ep!r}")
     if "description" in lesson.meta and not (isinstance(lesson.meta["description"], str)
                                              and lesson.meta["description"].strip()):
         problems.append(f"{lesson.notes.name}: description must be non-empty text")
@@ -303,11 +321,67 @@ def check_lesson(lesson: Lesson) -> list[str]:
     return problems
 
 
+def lesson_collisions(lessons: list[Lesson]) -> dict[Path, list[str]]:
+    """Lessons that would share an MP3, build dir or feed GUID, by notes path -> messages naming both files."""
+    groups: dict[tuple[str, str], list[Lesson]] = {}
+    for les in lessons:
+        for what, key in (("MP3 output path", str(les.out_path)), ("build folder", str(les.build_dir)),
+                          ("feed GUID", f"{_slug(les.series)}/{les.slug}")):
+            groups.setdefault((what, key), []).append(les)
+    out: dict[Path, list[str]] = {}
+    for (what, key), group in groups.items():
+        if len(group) < 2:
+            continue
+        for les in group:
+            others = ", ".join(str(o.notes.relative_to(o.root)) for o in group if o is not les)
+            msg = (f"{les.notes.name}: shares its {what} ({key}) with {others}; rename a file or "
+                   f"change the series so they differ")
+            if msg not in out.setdefault(les.notes, []):
+                out[les.notes].append(msg)
+    return out
+
+
+def collision_error(lessons: list[Lesson]) -> str | None:
+    found = lesson_collisions(lessons)
+    if not found:
+        return None
+    return "lessons collide:\n  " + "\n  ".join(m for msgs in found.values() for m in msgs)
+
+
+def episode_warnings(lessons: list[Lesson]) -> list[str]:
+    """Duplicate episode numbers within a series (valid numbers only)."""
+    seen: dict[tuple[str, int], list[Lesson]] = {}
+    for les in lessons:
+        ep = les.meta.get("episode")
+        if isinstance(ep, int) and not isinstance(ep, bool) and ep >= 1:
+            seen.setdefault((_slug(les.series), ep), []).append(les)
+    return [f"series '{g[0].series}' has episode {ep} more than once: "
+            + ", ".join(str(x.notes.relative_to(x.root)) for x in g)
+            for (_, ep), g in seen.items() if len(g) > 1]
+
+
+def _migrate_notes_hash(lesson: Lesson) -> None:
+    """Rewrite a script's old whole-file notes_hash to the current one; only that frontmatter line changes.
+
+    render_hash covers the script text, so a stamp that matched before is rewritten to match after."""
+    stamp = lesson.build_dir / "rendered.hash"
+    was_current = stamp.exists() and stamp.read_text().strip() == render_hash(lesson)
+    text = lesson.script_path.read_text()
+    end = text.find("\n---", 4)
+    head = re.sub(r"(?m)^notes_hash:.*$", f"notes_hash: {lesson.notes_hash}", text[:end], count=1)
+    lesson.script_path.write_text(head + text[end:])
+    if was_current:
+        stamp.write_text(render_hash(lesson))
+
+
 def lesson_status(lesson: Lesson) -> dict:
     script_exists = lesson.script_path.exists()
     script_stale = False
     if script_exists:
         smeta, _, _ = split_frontmatter(lesson.script_path.read_text())
+        if smeta.get("notes_hash") == lesson.legacy_notes_hash != lesson.notes_hash:
+            _migrate_notes_hash(lesson)
+            smeta["notes_hash"] = lesson.notes_hash
         script_stale = smeta.get("notes_hash") not in (None, lesson.notes_hash)
     audio = lesson.out_path
     audio_stale = False

@@ -1,8 +1,8 @@
-- [ ] Changing only description (or another feed-only frontmatter key) keeps a done lesson done; changing the body or a script-relevant key (title, prompt, ...) still makes the script outdated
-- [ ] Scripts written before the change are not reported outdated just because of the new hashing
-- [ ] The render stamp holds the hash of the inputs read at render start: an edit to the script during a render leaves the lesson audio-outdated afterwards (test)
-- [ ] podcast check reports lessons that share an output path, build dir or GUID, naming both notes files; render and feed refuse them with a clear message
-- [ ] Series slugs transliterate accents (Élastic -> elastic); ASCII names slugify exactly as before (test with existing examples)
-- [ ] podcast check rejects episode values that are not positive integers (strings, floats, booleans, 0, negatives) and warns about duplicate episode numbers in a series
-- [ ] README notes that renaming a lesson file or changing its series makes a new feed episode
-- [ ] uv run pytest passes with new tests for each item
+- [x] Changing only description (or another feed-only frontmatter key) keeps a done lesson done; changing the body or a script-relevant key (title, prompt, ...) still makes the script outdated
+- [x] Scripts written before the change are not reported outdated just because of the new hashing
+- [x] The render stamp holds the hash of the inputs read at render start: an edit to the script during a render leaves the lesson audio-outdated afterwards (test)
+- [x] podcast check reports lessons that share an output path, build dir or GUID, naming both notes files; render and feed refuse them with a clear message
+- [x] Series slugs transliterate accents (Élastic -> elastic); ASCII names slugify exactly as before (test with existing examples)
+- [x] podcast check rejects episode values that are not positive integers (strings, floats, booleans, 0, negatives) and warns about duplicate episode numbers in a series
+- [x] README notes that renaming a lesson file or changing its series makes a new feed episode
+- [x] uv run pytest passes with new tests for each item

@@ -89,6 +89,8 @@ re-render replaces the episode. The audio file name carries a content hash, so a
 audio after a re-render. The first publish date of each episode is kept in `site/.published.json`
 (gitignored, never uploaded); delete `site/` and episodes get new dates. Old audio files are not
 deleted from the bucket; remove them in the Cloudflare dashboard if you care.
+Renaming a lesson file or changing its series changes the GUID, so the feed treats it as a new
+episode (the old one stays until you delete its notes).
 
 ## Lesson notes
 

@@ -91,6 +91,7 @@ def render_chunk(lesson: Lesson, text: str, cache: Path, log, info: dict | None 
 def render_lesson(lesson: Lesson, log=print, emit=None) -> Path:
     """Render a lesson. `emit(event, **fields)` receives progress events for front ends."""
     emit = emit or (lambda event, **fields: None)
+    stamp = render_hash(lesson)  # the inputs this render reads; an edit during the render stays outdated
     tts, audio_cfg = lesson.config["tts"], lesson.config.get("audio", {})
     sections, problems = parse_script(lesson.script_path.read_text(), int(tts.get("max_chunk_chars", 450)))
     if problems:
@@ -142,7 +143,7 @@ def render_lesson(lesson: Lesson, log=print, emit=None) -> Path:
     out = lesson.out_path
     emit("encoding", lesson=lesson.slug)
     _encode(full, out, lesson, chapters, elapsed, audio_cfg)
-    (lesson.build_dir / "rendered.hash").write_text(render_hash(lesson))
+    (lesson.build_dir / "rendered.hash").write_text(stamp)
     log(f"{elapsed / 60:.1f} min of audio")
     emit("lesson_done", lesson=lesson.slug, audio=str(out.relative_to(lesson.root)),
          minutes=round(elapsed / 60, 2))
