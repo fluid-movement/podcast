@@ -94,14 +94,15 @@ type (
 )
 
 type model struct {
-	run    *Runner
-	mode   mode
-	width  int
-	height int
-	flash  string // one-line status message
-	flashE bool
-	flashW bool   // the flash is a warning
-	detail string // full text behind a shortened flash, shown with e
+	run       *Runner
+	mode      mode
+	width     int
+	height    int
+	flash     string // one-line status message
+	flashE    bool
+	flashW    bool   // the flash is a warning
+	flashMore bool   // the flash is the first line of detail: show the "(e: details)" hint
+	detail    string // full text of the last publish error, viewable with e until the next publish
 
 	publishing bool
 	unpub      *Unpublished
@@ -234,7 +235,7 @@ func (m model) startPublish() tea.Cmd {
 }
 
 func (m *model) say(s string, isErr bool) {
-	m.flash, m.flashE, m.flashW, m.detail = s, isErr, false, ""
+	m.flash, m.flashE, m.flashW, m.flashMore = s, isErr, false, false
 }
 
 // sayLong shows the first line of a multi-line message and keeps the whole text for the e key.
@@ -242,10 +243,8 @@ func (m *model) sayLong(prefix, full string, isErr bool) {
 	full = strings.TrimSpace(full)
 	first, _, multi := strings.Cut(full, "\n")
 	m.say(prefix+strings.TrimSpace(first), isErr)
-	if multi {
-		m.detail = prefix + full
-		m.flash += "  (e: details)"
-	}
+	m.detail = prefix + full
+	m.flashMore = multi
 }
 
 // --- update ---
@@ -504,6 +503,7 @@ func (m model) listKey(s string) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.publishing = true
+		m.detail = ""
 		m.say("publishing ...", false)
 		return m, m.startPublish()
 	case "g", "G":
@@ -668,9 +668,22 @@ func (m model) View() string {
 		} else if m.flashW {
 			st = warnSt
 		}
-		b.WriteString("\n" + st.Render(m.flash))
+		b.WriteString("\n" + st.Render(m.flashLine()))
 	}
 	return b.String()
+}
+
+// flashLine is the status line on one row: the message is ellipsized to the window width
+// and the "(e: details)" hint, when it applies, always stays visible.
+func (m model) flashLine() string {
+	msg, hint := strings.ReplaceAll(m.flash, "\n", " "), ""
+	if m.flashMore {
+		hint = "  (e: details)"
+	}
+	if m.width > 0 {
+		msg = clip(msg, max(m.width-lipgloss.Width(hint), 1))
+	}
+	return msg + hint
 }
 
 // footer renders key hints, wrapped to the terminal width instead of being cut off.
@@ -770,14 +783,18 @@ func (m model) listView() string {
 	if m.unpub != nil {
 		header += "  " + m.unpubSummary()
 	} else if m.unpubErr != "" {
-		header += "  " + errSt.Render(clip("unpublished changes unknown: "+m.unpubErr, max(m.width-10, 10)))
+		header += "  " + errSt.Render(clip("unpublished changes unknown: "+m.unpubErr, m.width-10))
+	}
+	more := ""
+	if m.detail != "" {
+		more = "e error details  "
 	}
 	pub := "p publish feed"
 	if m.publishing {
 		pub = "publishing ..."
 	}
 	return m.screen(header, body, cursorLine,
-		m.footer("j/k move  enter details  r render  R render all pending  a attach  J jobs  g script  G script --force  "+pub+"  v voices  u refresh  q quit"))
+		m.footer("j/k move  enter details  r render  R render all pending  a attach  J jobs  g script  G script --force  "+pub+"  "+more+"v voices  u refresh  q quit"))
 }
 
 // unpubSummary is the header note on feed changes not yet published.

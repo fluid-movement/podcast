@@ -200,8 +200,10 @@ def episode_title(lesson: Lesson) -> str:
     return f"{prefix}: {lesson.title}"
 
 
-def collect_episodes(root: Path) -> list[Episode]:
-    """One episode per lesson whose MP3 exists, whatever its state (it stays until the lesson is deleted)."""
+def collect_episodes(root: Path, probe: bool = True) -> list[Episode]:
+    """One episode per lesson whose MP3 exists, whatever its state (it stays until the lesson is deleted).
+
+    probe=False skips ffprobe (seconds is 0.0): enough for guids, titles and digests."""
     lessons_dir = root / "lessons"
     if not lessons_dir.is_dir():
         return []
@@ -215,10 +217,12 @@ def collect_episodes(root: Path) -> list[Episode]:
         if not audio.is_file():
             continue
         state = lesson_status(lesson)["state"]
-        try:
-            seconds = probe_duration(audio)
-        except FeedError as e:
-            raise FeedError(f"lesson {lesson.notes.name}: {e}") from e
+        seconds = 0.0
+        if probe:
+            try:
+                seconds = probe_duration(audio)
+            except FeedError as e:
+                raise FeedError(f"lesson {lesson.notes.name}: {e}") from e
         digest = _file_digest(audio)
         series = _slug(lesson.series)
         episodes.append(Episode(
@@ -452,7 +456,7 @@ def _build_xml(config: dict, episodes: list[Episode], dates: dict[str, datetime]
     return ET.tostring(rss, encoding="utf-8", xml_declaration=True) + b"\n"
 
 
-def _episodes_for(root: Path, config: dict) -> tuple[str, list[Episode]]:
+def _episodes_for(root: Path, config: dict, probe: bool = True) -> tuple[str, list[Episode]]:
     base = (_pub(config).get("base_url") or "").strip().rstrip("/")
     if not base:
         raise FeedError(f"publish.base_url is not set in podcast.yaml; {README_HINT}")
@@ -460,7 +464,7 @@ def _episodes_for(root: Path, config: dict) -> tuple[str, list[Episode]]:
     if problems:
         raise FeedError("fix podcast.yaml first:\n  " + "\n  ".join(problems))
     try:
-        return base, collect_episodes(root)
+        return base, collect_episodes(root, probe)
     except FormatError as e:
         raise FeedError(str(e)) from e
 
@@ -540,7 +544,7 @@ def unpublished_changes(root: Path, config: dict) -> dict:
     {"published": bool, "new": [{guid, title}], "changed": [{guid, title}], "removed": [{guid}]};
     changed means the audio differs from the published one, removed means the lesson or its MP3 is gone.
     """
-    _, episodes = _episodes_for(root, config)
+    _, episodes = _episodes_for(root, config, probe=False)  # durations are not needed here
     manifest = load_cached_manifest(root / SITE_DIR)
     known = manifest.episodes if manifest else {}
     new, changed = [], []

@@ -52,10 +52,15 @@ type Runner struct {
 	Root string
 	// PublishTimeout bounds `podcast publish` so a stuck rclone cannot hang the TUI (0: default).
 	PublishTimeout time.Duration
+	// UnpublishedTimeout bounds the offline dry-run so a slow call degrades to "unknown" (0: default).
+	UnpublishedTimeout time.Duration
 }
 
 // DefaultPublishTimeout is generous: uploading many large MP3s takes a while.
 const DefaultPublishTimeout = 30 * time.Minute
+
+// DefaultUnpublishedTimeout: the dry-run is offline and quick, so a minute is already generous.
+const DefaultUnpublishedTimeout = time.Minute
 
 // findRoot returns the nearest parent folder (including start) holding podcast.yaml.
 func findRoot(start string) (string, error) {
@@ -200,7 +205,13 @@ func (u *Unpublished) Count() int { return len(u.New) + len(u.Changed) + len(u.R
 
 // Unpublished asks the CLI which feed changes are not published yet; the TUI never computes this.
 func (r *Runner) Unpublished() (*Unpublished, error) {
-	out, err := r.output("publish", "--dry-run", "--json")
+	timeout := r.UnpublishedTimeout
+	if timeout <= 0 {
+		timeout = DefaultUnpublishedTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	out, err := r.outputCtx(ctx, "publish", "--dry-run", "--json")
 	if err != nil {
 		return nil, err
 	}

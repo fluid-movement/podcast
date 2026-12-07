@@ -693,8 +693,8 @@ def test_truncated_site_copy_is_replaced_and_feed_uses_copied_bytes(project, mon
     # the render changes between collecting episodes and copying: the feed describes the copied bytes
     real = feed_mod.collect_episodes
 
-    def racy(root):
-        eps = real(root)
+    def racy(root, probe=True):
+        eps = real(root, probe)
         lesson.out_path.write_bytes(b"a completely new render")
         return eps
 
@@ -786,3 +786,16 @@ def test_unparsable_remote_feed_without_manifest_is_a_clear_error(project):
     res = runner.invoke(app, ["publish"])
     assert res.exit_code == 1 and "feed.xml" in res.output and "cannot be parsed" in res.output
     assert "Traceback" not in res.output and not (project / "site" / ".published.json").exists()
+
+
+def test_dry_run_never_runs_ffprobe(project, monkeypatch):
+    _lesson(project, "01-find", "A", 1, b"a")
+    _edit_config(project, remote="x:y")
+
+    def boom(path):
+        raise AssertionError("ffprobe must not run for unpublished changes")
+
+    monkeypatch.setattr(feed_mod, "probe_duration", boom)
+    res = runner.invoke(app, ["publish", "--dry-run", "--json"])
+    out = json.loads(res.stdout)
+    assert res.exit_code == 0 and len(out["new"]) == 1
