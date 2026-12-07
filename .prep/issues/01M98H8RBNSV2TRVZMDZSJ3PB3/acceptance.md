@@ -1,0 +1,3 @@
+- [ ] SKILL.md teaches the evidence-based moves (prediction before reveal, refutation of misconceptions, analogy with its limit, causal chains, spaced callbacks, recall per chapter, verbal diagrams, expertise reversal) where notes are written
+- [ ] Sources with author and year live in a reference file next to SKILL.md; SKILL.md stays concise and links it
+- [ ] SKILL.md covers single long episodes with chapters and writing the script directly via chapter subagents

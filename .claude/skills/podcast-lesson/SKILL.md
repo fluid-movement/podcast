@@ -96,16 +96,22 @@ to leave out.
 Use `##` headings for the 3–4 main parts; they guide the chapters. Each section should give the
 script writer:
 
-1. **The problem first.** The question or failure this idea answers, before the mechanism. Why
-   before how.
-2. **Plain definitions.** Each new term once, in everyday words, tied to something the audience
-   already knows ("like a book's index, but for every word"). Where the comparison stops holding,
-   say so. Use one name per concept throughout; no synonyms.
-3. **A worked example with real values.** A specific document, query, request or number, from the
-   running example where possible, followed step by step: "first…, then…, so…". Mechanisms are
-   sequences the listener can replay in their head.
-4. **The misconception.** What people commonly get wrong here, and why it is wrong.
-5. **The takeaway.** One sentence the section should leave behind.
+1. **The problem first.** The question, puzzle or failure this idea answers, before the mechanism.
+   Why before how. A small tension ("fast on Monday, slow on Friday — nothing changed") holds attention.
+2. **A prediction question.** One question the listener answers in their head *before* the
+   mechanism is explained ("you write a product and search for it right away — is it there?"). Note
+   the answer and why; the script asks, pauses, then resolves it.
+3. **Plain definitions.** Each new term once, in everyday words, tied to something the audience
+   already knows ("like a book's index, but for every word"). Then **say where the analogy breaks**:
+   an unmarked analogy plants the misconception you will later have to remove. Use one name per
+   concept throughout; no synonyms.
+4. **The mechanism as a causal chain, run on a worked example with real values.** A specific
+   document, query, request or number, from the running example, followed step by step with
+   "because… so… therefore". Mechanisms are sequences the listener can replay in their head.
+5. **The misconception, refuted.** State the wrong model plainly, say it is wrong, then give the
+   right mechanism and why it works. Pick the wrong models the audience actually brings (for an
+   engineer: their SQL or ORM intuitions).
+6. **The takeaway.** One sentence the section should leave behind.
 
 And for the ear:
 - Lists of more than three items do not survive listening: group them, or keep the three that matter.
@@ -113,6 +119,30 @@ And for the ear:
   recognize them later (an endpoint, a setting they will type).
 - Numbers: few, rounded, with a sense of scale ("about a thousand times faster than…").
 - Cut anything the lesson's one idea does not need; it goes to a later lesson or nowhere.
+
+### Teach for understanding, not recognition
+
+The goal is a mental model the listener can *run*: given a situation, they predict what the system
+does. Evidence from learning science (sources and limits in `references/pedagogy.md`) gives these
+rules for the notes:
+
+- **Name the model early.** In the opening, state the few parts of the system and how a request
+  flows through them, in a fixed order, as a "verbal diagram". Later sections zoom into one part and
+  say where it sits in that picture. Close by walking the picture once more with everything learned.
+- **Say the outcomes up front.** "By the end you can explain why… and predict what happens when…"
+  works as an advance organizer; use predictions, not topic names.
+- **Call back on purpose.** Plan where an earlier idea returns to explain a later one ("segments are
+  immutable — that's why this update costs a delete and a rewrite"). Spaced return within one episode
+  stands in for the rereading audio does not allow. Write the callbacks into the notes.
+- **Recall that requires thinking.** Per section, one "why" or "what happens if" question with its
+  model answer in the notes: self-explanation and retrieval beat re-hearing the summary.
+- **Experts: skip what they know, keep the bridges.** For an experienced engineer (expertise
+  reversal), leave out definitions of general computing ideas and step-by-step basics. Keep precise
+  domain vocabulary, explicit mappings from what they know ("a posting list is a sorted array of
+  document numbers"), mechanisms and trade-offs, and refutation of wrong transfers from their field.
+- **Not supported:** tailoring to "auditory learners" (learning styles), relying on repetition of the
+  summary alone, and a fixed "10-minute attention span". Chapters exist to limit new terms per
+  segment, not to beat a clock.
 
 ### Accuracy
 
@@ -156,4 +186,23 @@ small wording fixes (re-rendering then redoes only the changed paragraphs).
 
 Only if the user asks you to write the spoken script yourself: read `prompts/script_writer.md` and
 follow it exactly, write `NN-short-name.script.md` with frontmatter `id:` (the notes' id), and run
-`podcast check` on it.
+`podcast check` on it. A script whose frontmatter has only `id:` counts as up to date, so `render`
+uses it as is; `podcast script --force` would replace it with a generated one.
+
+### One long episode with chapters
+
+A single episode of 45–90 minutes is one notes file with one `##` section per chapter, about 8
+minutes (1,200 words) each, plus a short closing that walks the verbal diagram again. Set `length:`
+to the total. One generation pass gets thin over that length, so write the script per chapter:
+
+1. Write a shared brief (scratchpad): read `prompts/script_writer.md` and the whole notes file, and
+   write one chapter. Only the first chapter has the hook and outcomes, and only the last does the
+   recap. Every other chapter opens with a spoken bridge from the previous takeaway, ends with its
+   recall question, a pause and the answer, and hands over. No "welcome back" or "chapter N".
+   Each writer checks its output with `parse_script` from `podcasts.project`.
+2. Start one subagent per chapter in parallel (a smaller model is fine). Give each its section, the
+   previous chapter's takeaway, the hand-over line and a word target.
+3. Review the joined script yourself as the listener hears it once. Check repeated hooks and
+   recaps, drift from the notes (invented numbers or defaults), callbacks that were planned but
+   missing, and terms used before the chapter that defines them. Fix the script by hand, then run
+   `podcast check`.
