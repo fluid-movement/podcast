@@ -84,3 +84,4 @@
 * [Chunks are mapped from each old chunk's json text](/decisions/01M989BV1B1P0C4596F8898JTG.md) - For each `build/<series>/<slug>/chunks/<k>.wav`, take the text from its json and recompute the legacy key (with `str(tts.get("temperature"))`, as the old code did).
 * [Id and script content](/decisions/01M989BV1BD1QAAR3NP2XTCT3F.md) - The id is the notes' existing `id`, else `suggested_id` (series-slug + file-slug).
 * [Unmatched MP3 is copied to episodes/<id>.000000000000.mp3](/decisions/01M989BV1BHYNGSN449Z93NGMM.md) - Conflict with the brief's "leave it".
+* [Generated data is ephemeral during build-out; no backups](/decisions/01M98ACJ1X375ST4K4EFWSDRCB.md) - No backups needed; temporary artifacts may be deleted after verification
