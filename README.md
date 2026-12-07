@@ -47,7 +47,7 @@ the feed URL and keeps its own per-episode position and Up Next queue.
 
 ```
 podcast feed       # build site/ (feed.xml, MP3s, cover) offline; only up-to-date lessons are included
-podcast publish    # feed, then upload site/ (MP3s and cover first, feed.xml last); also `just publish`
+podcast publish    # upload: MP3s and cover, feed.xml, manifest, then prune; also `just publish`
 ```
 
 In the TUI press `p` to publish. Publish is explicit: rendering never uploads.
@@ -88,11 +88,20 @@ One-time setup:
 
 How it behaves: episodes are `<series> <n>: <title>`; the GUID is series plus lesson file name, so a
 re-render replaces the episode. The audio file name carries a content hash, so apps fetch the new
-audio after a re-render. The first publish date of each episode is kept in `site/.published.json`
-(gitignored, never uploaded); delete `site/` and episodes get new dates. Old audio files are not
-deleted from the bucket; remove them in the Cloudflare dashboard if you care.
+audio after a re-render. The first publish date of each episode is kept in a manifest,
+`.published.json`, next to `feed.xml` in the bucket (per GUID: pubDate and the published audio file,
+plus the cover file). Publish fetches it first, so deleting `site/` or publishing from another
+machine keeps every date; `podcast feed` is only a preview and never records dates. `site/` keeps a
+cached copy of the manifest for `podcast publish --dry-run --json`, which lists new, changed
+(different audio than published) and removed episodes offline without uploading.
+
+Publish is safe to repeat. Order: audio and cover, `feed.xml`, the manifest, then pruning: files the
+previous manifest listed that the new one does not (superseded MP3s, old covers, deleted lessons) are
+deleted from the bucket. Files publish never uploaded are never deleted. Only the MP3s the feed uses,
+the cover, `feed.xml` and the manifest are uploaded; stray files in `site/` are ignored. A second
+`feed` or `publish` while one runs fails with "publish already running".
 Renaming a lesson file or changing its series changes the GUID, so the feed treats it as a new
-episode (the old one stays until you delete its notes).
+episode (the old one is pruned at the next publish once its notes are gone).
 
 ## Lesson notes
 

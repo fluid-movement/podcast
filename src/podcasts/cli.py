@@ -276,15 +276,23 @@ def render(paths: Paths = None,
         raise typer.Exit(1)
 
 
-def _feed_config() -> tuple[Path, dict]:
+def _fail(message: str, as_json: bool, code: int = 1):
+    """One clean error: a line on stderr, or {"error": ...} on stdout with --json. Never a traceback."""
+    if as_json:
+        print(json.dumps({"error": message}, indent=2))
+    else:
+        typer.secho(f"error: {message}", fg="red", err=True)
+    raise typer.Exit(code)
+
+
+def _feed_config(as_json: bool = False) -> tuple[Path, dict]:
     import yaml
 
     try:
         root = find_root(Path.cwd())
         return root, yaml.safe_load((root / "podcast.yaml").read_text()) or {}
     except (FormatError, OSError, yaml.YAMLError) as e:
-        typer.secho(f"error: {e}", fg="red", err=True)
-        raise typer.Exit(2)
+        _fail(str(e), as_json, 2)
 
 
 def _report(summary: dict, as_json: bool, lines: list[str]) -> None:
@@ -296,35 +304,46 @@ def _report(summary: dict, as_json: bool, lines: list[str]) -> None:
 
 @app.command()
 def feed(as_json: Annotated[bool, typer.Option("--json")] = False):
-    """Build site/ (feed.xml, MP3s, cover) from every lesson that has an MP3. Works offline."""
+    """Preview: build site/ (feed.xml, MP3s, cover) offline. New episodes get provisional dates; none are recorded."""
     from .feed import FeedError, build_site
 
-    root, cfg = _feed_config()
+    root, cfg = _feed_config(as_json)
     try:
         summary = build_site(root, cfg)
-    except FeedError as e:
-        typer.secho(f"error: {e}", fg="red", err=True)
-        raise typer.Exit(1)
+    except (FeedError, FormatError, OSError) as e:
+        _fail(str(e), as_json)
     _report(summary, as_json, [f"built {summary['site']}: {summary['episodes']} episodes "
                                f"({summary['new_episodes']} new)", f"feed: {summary['feed_url']}"])
 
 
 @app.command()
-def publish(as_json: Annotated[bool, typer.Option("--json")] = False):
-    """Build the feed, then upload site/ to the rclone remote in podcast.yaml (publish.remote)."""
-    from .feed import FeedError, build_site, require_upload_setup, upload
+def publish(as_json: Annotated[bool, typer.Option("--json")] = False,
+            dry_run: Annotated[bool, typer.Option("--dry-run", help="Upload nothing; list unpublished changes.")] = False):
+    """Upload the feed to the rclone remote in podcast.yaml (publish.remote); safe to repeat.
 
-    root, cfg = _feed_config()
+    Order: audio and cover, feed.xml, the manifest (.published.json, which keeps every pubDate), then
+    files the previous manifest listed and the new one does not. Files publish never uploaded are never deleted.
+
+    --json prints episodes, new_episodes, updated_episodes, pruned (file list) and feed_url.
+
+    --dry-run (offline) compares the lessons with the manifest cached from the last publish and prints
+    {"published": bool, "new": [{"guid", "title"}], "changed": [{"guid", "title"}], "removed": [{"guid"}]};
+    changed means different audio than published. With --json an error is {"error": "..."}.
+    """
+    from .feed import FeedError, publish_site, unpublished_changes
+
+    root, cfg = _feed_config(as_json)
     try:
-        remote = require_upload_setup(cfg, root)
-        summary = build_site(root, cfg)
-        upload(root, cfg)
-    except FeedError as e:
-        typer.secho(f"error: {e}", fg="red", err=True)
-        raise typer.Exit(1)
-    summary |= {"remote": remote, "published": True}
-    _report(summary, as_json, [f"published {summary['episodes']} episodes to {remote}",
-                               f"subscribe to: {summary['feed_url']}"])
+        if dry_run:
+            changes = unpublished_changes(root, cfg)
+            _report(changes, as_json, [f"{len(changes[k])} {k}" for k in ("new", "changed", "removed")])
+            return
+        summary = publish_site(root, cfg)
+    except (FeedError, FormatError, OSError) as e:
+        _fail(str(e), as_json)
+    _report(summary, as_json, [f"published {summary['episodes']} episodes to {summary['remote']}"
+                               f" ({summary['new_episodes']} new, {summary['updated_episodes']} updated, "
+                               f"{len(summary['pruned'])} pruned)", f"subscribe to: {summary['feed_url']}"])
 
 
 @app.command()
