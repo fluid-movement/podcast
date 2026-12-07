@@ -59,45 +59,45 @@ One-time setup:
 
 1. Create a free [Cloudflare](https://dash.cloudflare.com) account and open **R2 Object Storage**
    (it asks for a payment method; the free tier covers a few GB).
-2. Create a bucket, e.g. `lessons`.
+2. Create a bucket, e.g. `lessons`. Its **Settings** show the S3 API URL
+   (`https://<account-id>.r2.cloudflarestorage.com/<bucket>`).
 3. Bucket **Settings > Public access > R2.dev subdomain > Allow Access**. Copy the public URL
-   (`https://pub-<id>.r2.dev`). It is the `base_url`.
-4. R2 **Manage API tokens > Create API token**, permission *Object Read & Write*, limited to that
-   bucket. Note the access key id, secret access key and the account's S3 endpoint
-   (`https://<account-id>.r2.cloudflarestorage.com`).
+   (`https://pub-<id>.r2.dev`), or connect a custom domain there instead.
+4. R2 **Manage API tokens > Create Account API token**, permission *Object Read & Write*, limited to
+   that bucket. Note the access key id and secret access key (the secret is shown once).
 5. Install rclone (`brew install rclone`). Copy `.env.example` to `.env` in the repo root and fill in
-   `R2_ACCOUNT_ID` (the account id from the endpoint), `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY`.
-   `.env` is gitignored. There is no `rclone config` step: `podcast publish` hands these keys to rclone
-   for that run only and never writes `~/.config/rclone`. Bucket creation is turned off for that
-   remote, since a token limited to one bucket cannot create buckets.
-6. Fill the `publish:` block in `podcast.yaml`:
+   `R2_S3_URL` (the S3 API URL, bucket included), `R2_PUBLIC_URL`, `R2_ACCESS_KEY_ID` and
+   `R2_SECRET_ACCESS_KEY`. Everything that names your account or bucket lives in the gitignored `.env`,
+   never in `podcast.yaml`. There is no `rclone config` step: `podcast publish` hands these values to
+   rclone for that run only and never writes `~/.config/rclone`. Bucket creation is turned off, since a
+   token limited to one bucket cannot create buckets.
+6. Optionally adjust the `publish:` block in `podcast.yaml`:
 
    ```yaml
    publish:
-     remote: lessons                       # bucket name (a sub-path like lessons/feed works too); keys come from .env
-     base_url: https://pub-<id>.r2.dev     # public URL of that bucket/path
+     prefix: null                          # optional sub-path in the bucket, e.g. feed; null = bucket root
      title: Audio Lessons                  # optional; also printed on the generated cover
      description: Audio lessons generated from my own notes.
      author: Me                            # optional; defaults to audio.artist
      cover: null                           # optional square image (1400x1400+); else generated
    ```
 
-   `podcast check` validates these keys. A lesson may set `description:` in its frontmatter; without
-   it the episode description lists the script's chapter headings.
-   An rclone remote you configured yourself (`remote: r2:lessons`) also works and then needs no `.env` keys.
+   `podcast check` validates these settings and the `.env` keys (by name; values are never printed).
+   A lesson may set `description:` in its frontmatter; without it the episode description lists the
+   script's chapter headings.
 7. `podcast publish`, then in Pocket Casts: **Discover > search field > paste
-   `<base_url>/feed.xml`** (or Profile > Settings > Import / add by URL) and subscribe. Any other
+   `<R2_PUBLIC_URL>[/<prefix>]/feed.xml`** (or Profile > Settings > Import / add by URL) and subscribe. Any other
    podcast app that takes a feed URL works the same way.
 
 How it behaves: episodes are `<series> <n>: <title>`; the GUID is the lesson's `id`, so a re-render
 replaces the episode and renaming or moving its notes keeps it. The audio file name carries a content
-hash (`episodes/<id>-<sha10>.mp3`), so apps fetch the new audio after a re-render. Every lesson with an
+hash (`episodes/<id>.<plan12>.mp3`), so apps fetch the new audio after a re-render. Every lesson with an
 MP3 is in the feed with its current MP3, even an outdated or never published one. A live lesson without
 an MP3 keeps its live item.
 
 **The live `feed.xml` is the only published state.** There is no manifest in the bucket, no local feed
 copy and no `site/` folder; audio is uploaded straight from `episodes/`. Publish owns the bucket prefix
-in `publish.remote` (use a bucket or a sub-path used by nothing else). Order of a publish:
+in `.env` plus `publish.prefix` (use a bucket or a sub-path used by nothing else). Order of a publish:
 
 1. Take a machine-wide lock for that bucket and prefix; a second publish fails with "publish already running".
 2. Refuse on `podcast check` problems or duplicate ids.

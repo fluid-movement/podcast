@@ -19,7 +19,7 @@ from pathlib import Path
 from . import feed as feedmod
 from .feed import FEED_FILE, ITUNES, Episode, LiveFeed
 from .project import Lesson, check_lesson
-from .pubsettings import FeedError, check_publish, r2_credentials, require_upload_setup
+from .pubsettings import FeedError, Target, check_publish, resolve_target
 from .remote import QUICK, Remote, lock_key
 
 GRACE = timedelta(days=7)          # an object stays this long after the feed stopped referencing it
@@ -66,9 +66,10 @@ def _check(root: Path, config: dict, lessons: list[Lesson]) -> None:
         raise FeedError("fix these first:\n  " + "\n  ".join(dict.fromkeys(problems)))
 
 
-def _inspect(root: Path, config: dict, remote: Remote, scratch: Path, quick: bool = False) -> State:
+def _inspect(root: Path, config: dict, target: Target, remote: Remote, scratch: Path,
+             quick: bool = False) -> State:
     """Steps 1 and 2: check the project, then read the prefix. Raises when anything is doubtful."""
-    base = feedmod.base_url(config)
+    base = target.base
     lessons = feedmod.load_lessons(root)  # a FormatError names duplicate or missing ids
     _check(root, config, lessons)
     listing = remote.list(QUICK if quick else None)
@@ -125,9 +126,9 @@ def diff(state: State, config: dict) -> dict:
 
 def dry_run(root: Path, config: dict) -> dict:
     """What a publish would change against the live feed. Needs the bucket: offline is an error."""
-    remote = Remote(require_upload_setup(config, root), r2_credentials(root))
+    target = resolve_target(config, root)
     with tempfile.TemporaryDirectory(prefix="podcast-dry-") as scratch:
-        state = _inspect(root, config, remote, Path(scratch), quick=True)
+        state = _inspect(root, config, target, Remote(target), Path(scratch), quick=True)
         return diff(state, config)
 
 
@@ -148,11 +149,11 @@ def _duration(ep: Episode, live_text: str | None, reuse: bool) -> str:
 
 def publish(root: Path, config: dict, now: datetime | None = None, remove: bool = False) -> dict:
     now = (now or datetime.now(timezone.utc)).replace(microsecond=0)
-    spec = require_upload_setup(config, root)
-    remote = Remote(spec, r2_credentials(root))
+    target = resolve_target(config, root)
+    spec, remote = target.spec, Remote(target)
     with publish_lock(spec), tempfile.TemporaryDirectory(prefix="podcast-publish-") as scratch_dir:
         scratch = Path(scratch_dir)
-        state = _inspect(root, config, remote, scratch)
+        state = _inspect(root, config, target, remote, scratch)
         changes = diff(state, config)
         live_items = state.live.items if state.live else {}
         if changes["removed"] and not remove:
@@ -190,7 +191,7 @@ def publish(root: Path, config: dict, now: datetime | None = None, remove: bool 
                    if k not in feed_keys and now - at < GRACE}
         for key in old_keys - feed_keys:
             retired.setdefault(key, now)
-        xml = feedmod.build_xml(config, items, state.cover_key, retired)
+        xml = feedmod.build_xml(config, state.base, items, state.cover_key, retired)
 
         # (4) upload what is missing; the first publish puts an empty feed live first, so an interruption
         # leaves a feed behind instead of audio without one ("feed lost")
@@ -203,7 +204,7 @@ def publish(root: Path, config: dict, now: datetime | None = None, remove: bool 
                 missing.remove((cover[0], cover[1]))
             empty = scratch / "empty" / FEED_FILE
             empty.parent.mkdir()
-            empty.write_bytes(feedmod.build_xml(config, [], state.cover_key, {}))
+            empty.write_bytes(feedmod.build_xml(config, state.base, [], state.cover_key, {}))
             remote.put(empty, FEED_FILE, (NO_CACHE,), always=True)
         for key, src in missing:
             remote.put(src, key)

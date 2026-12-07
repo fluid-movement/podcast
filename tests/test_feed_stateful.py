@@ -64,8 +64,9 @@ def _make_project(root: Path) -> None:
     cfg = yaml.safe_load((Path(__file__).parents[1] / "podcast.yaml").read_text())
     cfg.pop("pronunciations", None)
     cfg["voice"] = "v1"
-    cfg["publish"] = {"remote": str(root.parent / "bucket"), "base_url": PREFIX, "title": "Lessons", "author": "Me"}
+    cfg["publish"] = {"title": "Lessons", "author": "Me"}
     (root / "podcast.yaml").write_text(yaml.safe_dump(cfg))
+    (root / ".env").write_text(f"R2_PUBLIC_URL={PREFIX}\nPODCAST_PUBLISH_DIR={root.parent / 'bucket'}\n")
 
 
 def test_probe_duration_on_a_real_mp3(tmp_path):

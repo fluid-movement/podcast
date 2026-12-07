@@ -200,12 +200,8 @@ def channel_fields(config: dict) -> dict[str, str]:
     }
 
 
-def base_url(config: dict) -> str:
-    return (pub(config).get("base_url") or "").strip().rstrip("/")
-
-
 def key_of_url(url: str | None, base: str) -> str | None:
-    """The bucket object an enclosure or cover URL points at, judged by its path below base_url."""
+    """The bucket object an enclosure or cover URL points at, judged by its path below the base URL."""
     if not url:
         return None
     base_path = urlparse(base).path.rstrip("/")
@@ -243,11 +239,10 @@ def item_element(ep: Episode, date: datetime, base: str, duration: str) -> ET.El
     return item
 
 
-def build_xml(config: dict, items: list[tuple[datetime, ET.Element]], cover_key: str,
+def build_xml(config: dict, base: str, items: list[tuple[datetime, ET.Element]], cover_key: str,
               retired: dict[str, datetime]) -> bytes:
-    """feed.xml: channel, the retired objects and the items newest first."""
+    """feed.xml: channel, the retired objects and the items newest first. base: public URL of the prefix."""
     _register()
-    base = base_url(config)
     cover_url = f"{base}/{url_path(cover_key)}"
     fields = channel_fields(config)
     rss = ET.Element("rss", {"version": "2.0"})

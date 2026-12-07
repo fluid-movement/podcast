@@ -1,0 +1,6 @@
+- [ ] podcast publish reads bucket and endpoint from R2_S3_URL and the base URL from R2_PUBLIC_URL (+ publish.prefix); R2_ACCOUNT_ID is not used
+- [ ] podcast.yaml, .env.example and README contain no account-specific values; publish.remote and publish.base_url are reported as unknown by podcast check
+- [ ] podcast check names missing or malformed R2_S3_URL / R2_PUBLIC_URL / keys by key name, never printing a value
+- [ ] Tests cover URL parsing (good, wrong host, missing bucket, extra path), prefix joining, and the missing-key messages; each new test shown failing against a mutation
+- [ ] Full checks pass
+- [ ] Real e2e: dry-run and publish to the user's bucket under prefix e2e; feed.xml, enclosure MP3 and cover fetch over the public URL

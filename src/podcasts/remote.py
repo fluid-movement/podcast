@@ -7,7 +7,7 @@ import os
 import subprocess
 from pathlib import Path
 
-from .pubsettings import R2_REMOTE, FeedError
+from .pubsettings import R2_REMOTE, FeedError, Target
 
 # Messages rclone prints when it cannot reach the network at all.
 _OFFLINE_HINTS = ("no such host", "dial tcp", "i/o timeout", "network is unreachable", "connection refused",
@@ -30,18 +30,18 @@ def lock_key(spec: str) -> str:
 
 
 class Remote:
-    def __init__(self, spec: str, creds: dict[str, str]):
-        self.spec = spec
-        self.creds = creds
+    def __init__(self, target: Target):
+        self.spec = target.spec
+        self.secrets = [v for v in target.creds.values() if v]  # redacted from rclone errors
         self.env = dict(os.environ)
-        if spec.startswith(f"{R2_REMOTE}:"):  # defined for the subprocess only; no config file is touched
+        if target.endpoint:  # defined for the subprocess only; no config file is touched
             prefix = f"RCLONE_CONFIG_{R2_REMOTE.upper()}_"
             self.env.update({
                 prefix + "TYPE": "s3",
                 prefix + "PROVIDER": "Cloudflare",
-                prefix + "ACCESS_KEY_ID": creds["R2_ACCESS_KEY_ID"],
-                prefix + "SECRET_ACCESS_KEY": creds["R2_SECRET_ACCESS_KEY"],
-                prefix + "ENDPOINT": f"https://{creds['R2_ACCOUNT_ID']}.r2.cloudflarestorage.com",
+                prefix + "ACCESS_KEY_ID": target.creds["R2_ACCESS_KEY_ID"],
+                prefix + "SECRET_ACCESS_KEY": target.creds["R2_SECRET_ACCESS_KEY"],
+                prefix + "ENDPOINT": target.endpoint,
                 prefix + "NO_CHECK_BUCKET": "true",  # a token limited to one bucket cannot create buckets
             })
 
@@ -57,7 +57,7 @@ class Remote:
             raise FeedError(f"cannot run rclone: {e}") from e
         if res.returncode not in ok:
             detail = (res.stderr or res.stdout).strip()
-            for secret in self.creds.values():
+            for secret in self.secrets:
                 detail = detail.replace(secret, "***")
             what = f"rclone failed ({' '.join(cmd[:2])}): {detail}"
             if any(h in detail.lower() for h in _OFFLINE_HINTS):

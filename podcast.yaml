@@ -31,8 +31,7 @@ output_dir: episodes
 build_dir: build
 
 publish:                              # `podcast publish`: see README, "Publish to your phone"
-  remote: null                        # R2 bucket (e.g. lessons) with keys in .env; or an rclone remote:bucket
-  base_url: null                      # public URL of that bucket, e.g. https://pub-xxxx.r2.dev
+  prefix: null                        # optional sub-path in the bucket; bucket and URLs come from .env
   title: Audio Lessons                # feed title (also on the generated cover)
   description: Audio lessons generated from my own notes.
   author: null                        # defaults to audio.artist
