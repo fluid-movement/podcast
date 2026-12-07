@@ -1,0 +1,1 @@
+Files: `.claude/skills/podcast-lesson/SKILL.md` (section 3 notes guidance, 'Writing a script directly') and new `.claude/skills/podcast-lesson/references/pedagogy.md`. Research came from a web-search subagent on 2026-12-07 (Dunlosky 2013, Kalyuga 2007/2012, Schroeder & Kucera 2022, Mayer, Richland 2009); sources not re-checked are marked (memory). No code or prompt changes.

@@ -199,7 +199,8 @@ to the total. One generation pass gets thin over that length, so write the scrip
    write one chapter. Only the first chapter has the hook and outcomes, and only the last does the
    recap. Every other chapter opens with a spoken bridge from the previous takeaway, ends with its
    recall question, a pause and the answer, and hands over. No "welcome back" or "chapter N".
-   Each writer checks its output with `parse_script` from `podcasts.project`.
+   Every `[pause Ns]` goes on its own line; inline it is read aloud. Writers do not check formats
+   themselves: you run `podcast check` on the joined script (format rules live only in the CLI).
 2. Start one subagent per chapter in parallel (a smaller model is fine). Give each its section, the
    previous chapter's takeaway, the hand-over line and a word target.
 3. Review the joined script yourself as the listener hears it once. Check repeated hooks and
