@@ -403,6 +403,15 @@ def test_render_and_feed_refuse_collisions(project):
         _build(project)
 
 
+def test_same_site_file_name_is_a_collision(project):
+    _plain(project, "s/01 Intro.md", "S")
+    _plain(project, "s/01-intro.md", "S")
+    _, out = _check_json(project)
+    assert any("feed file name" in m and "01-intro.md" in m for m in out["lessons/s/01 Intro.md"])
+    with pytest.raises(feed_mod.FeedError, match="feed file name"):
+        _build(project)
+
+
 def test_check_rejects_bad_episodes(project):
     for i, v in enumerate(['"1"', "1.0", "true", "0", "-2"]):
         _plain(project, f"s{i}/01-x.md", f"S{i}", f"episode: {v}\n")

@@ -329,7 +329,8 @@ def lesson_collisions(lessons: list[Lesson]) -> dict[Path, list[str]]:
     groups: dict[tuple[str, str], list[Lesson]] = {}
     for les in lessons:
         for what, key in (("MP3 output path", str(les.out_path)), ("build folder", str(les.build_dir)),
-                          ("feed GUID", f"{_slug(les.series)}/{les.slug}")):
+                          ("feed GUID", f"{_slug(les.series)}/{les.slug}"),
+                          ("feed file name", f"{_slug(les.series)}/{_slug(les.slug)}")):
             groups.setdefault((what, key), []).append(les)
     out: dict[Path, list[str]] = {}
     for (what, key), group in groups.items():
