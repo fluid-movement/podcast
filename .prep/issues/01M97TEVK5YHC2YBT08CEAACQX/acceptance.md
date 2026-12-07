@@ -1,5 +1,5 @@
-- [ ] A Hypothesis RuleBasedStateMachine covers the rules listed in the requirement and checks every listed invariant after each step
-- [ ] Regression tests exist for duplicate GUIDs, URL encoding, control characters, malformed manifest, concurrent publish and the render stamp race
-- [ ] At least one test runs real ffprobe on a real MP3
-- [ ] uv run pytest passes in reasonable time; a documented switch runs a longer soak
-- [ ] Any bug the suite found is fixed or reported in the handback
+- [x] A Hypothesis RuleBasedStateMachine covers the rules listed in the requirement and checks every listed invariant after each step
+- [x] Regression tests exist for duplicate GUIDs, URL encoding, control characters, malformed manifest, concurrent publish and the render stamp race
+- [x] At least one test runs real ffprobe on a real MP3
+- [x] uv run pytest passes in reasonable time; a documented switch runs a longer soak
+- [x] Any bug the suite found is fixed or reported in the handback
