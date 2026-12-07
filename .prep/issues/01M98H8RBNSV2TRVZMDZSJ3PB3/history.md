@@ -1,0 +1,1 @@
+- 2026-12-07T15:22:53Z claude-code: Check pass (separate from implementation): all three criteria verified in SKILL.md and references/pedagogy.md; skill keeps format checks in podcast check per decision 01M90RKGMZ12N568GSZG3HS8DP. No tests changed (skill text only), so no mutation applies. Full checks: 198 passed, 6 skipped, 39 s; go test/vet ok.
