@@ -517,26 +517,5 @@ def preview(voice: str,
     print(wav.resolve())
 
 
-@app.command("install-skill")
-@_clean_errors
-def install_skill(dest: Annotated[Optional[Path], typer.Option(help="Skills folder")] = None):
-    """Link the podcast-lesson agent skill into ~/.claude/skills (stays in sync with this repo)."""
-    root = find_root(Path.cwd())
-    src = root / "skills" / "podcast-lesson"
-    if not src.exists():
-        typer.secho(f"no skill at {src}", fg="red", err=True)
-        raise typer.Exit(1)
-    target = (dest or Path.home() / ".claude" / "skills") / "podcast-lesson"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    if target.is_symlink() or target.exists():
-        if target.is_symlink() and target.resolve() == src.resolve():
-            print(f"already installed: {target}")
-            return
-        typer.secho(f"{target} exists and is not a link to this repo; remove it first", fg="red", err=True)
-        raise typer.Exit(1)
-    target.symlink_to(src)
-    print(f"linked {target} → {src}")
-
-
 if __name__ == "__main__":
     app()

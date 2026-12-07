@@ -18,7 +18,7 @@ Needs macOS on Apple Silicon, [uv](https://docs.astral.sh/uv/), ffmpeg, [just](h
 the `claude` CLI (writes the scripts) and optionally `awake` (keeps the Mac awake while rendering) and `rclone` (only to publish; `just check-tools`).
 
 ```
-just setup        # Python deps, `podcast` on your PATH, the podcast-lesson agent skill
+just setup        # Python deps and `podcast` on your PATH
 ```
 
 Models (several GB) download from Hugging Face on first use.
@@ -35,7 +35,7 @@ podcast voice add <name> <clip.wav>     # save a reference voice (cut at a sente
 just tui                                # terminal UI over all of the above
 ```
 
-Or ask Claude Code to plan a series: the `podcast-lesson` skill asks what you know, writes a series
+Or ask Claude Code, started in this repo, to plan a series: the project's `podcast-lesson` skill asks what you know, writes a series
 plan and lesson notes, validates them and starts the render.
 
 Rendering is cached per paragraph: edit a sentence in a script and only that paragraph is re-rendered.
@@ -161,7 +161,7 @@ file is kept as `<name>.script.md.prev`; `status` marks such scripts "hand-edite
 | `voices/` | reference voices: `<name>.wav` + exact transcript `<name>.txt` |
 | `lessons/` | notes and scripts (versioned) |
 | `episodes/`, `build/` | generated audio and chunk cache (not versioned) |
-| `skills/podcast-lesson/` | Claude Code skill |
+| `.claude/skills/podcast-lesson/` | Claude Code skill (project-only) |
 | `tui/` | Go terminal UI |
 | `scripts/` | model comparison: renders a sample with every candidate model into `out/` |
 

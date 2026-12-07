@@ -1,0 +1,3 @@
+- [ ] Skill lives at .claude/skills/podcast-lesson/SKILL.md and is tracked
+- [ ] No install-skill command, recipe, symlink or README mention remains
+- [ ] Full checks pass

@@ -4,8 +4,8 @@
 default:
     @just --list --unsorted
 
-# Install everything on a fresh clone: Python deps, the `podcast` command, the agent skill
-setup: deps install install-skill
+# Install everything on a fresh clone: Python deps and the `podcast` command
+setup: deps install
     @echo "ready: try 'podcast status'"
 
 # Install Python dependencies into .venv
@@ -21,10 +21,6 @@ check-tools:
 # Install `podcast` on your PATH (editable: code changes apply immediately)
 install:
     uv tool install --editable --force --python 3.12 .
-
-# Link the podcast-lesson skill into ~/.claude/skills
-install-skill:
-    uv run podcast install-skill
 
 # Show the state of every lesson (or of the given files/folders)
 status *paths:

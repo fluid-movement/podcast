@@ -1,0 +1,1 @@
+- 2026-12-07T15:06:39Z claude-code: Moved skill, removed install-skill command/recipe/README mentions and global symlink; full checks pass; uncommitted pending user
