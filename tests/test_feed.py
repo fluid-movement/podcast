@@ -727,7 +727,7 @@ def test_expected_failures_are_json_errors_without_traceback(project, monkeypatc
     assert res.exit_code == 1 and "publish.base_url" in json.loads(res.stdout)["error"]
     (project / "podcast.yaml").write_text("publish: [unclosed")
     res = runner.invoke(app, ["feed", "--json"])
-    assert res.exit_code == 2 and "error" in json.loads(res.stdout) and "Traceback" not in res.output
+    assert res.exit_code == 1 and "error" in json.loads(res.stdout) and "Traceback" not in res.output
 
 
 @needs_rclone

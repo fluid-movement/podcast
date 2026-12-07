@@ -11,9 +11,8 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-import yaml
 
-from .project import CONFIG_NAME
+from .project import load_config
 
 PRUNE_AFTER = 3 * 24 * 3600  # finished records older than this are deleted
 FINISHED = ("done", "failed", "cancelled")
@@ -21,11 +20,7 @@ LOG_TAIL = 5
 
 
 def jobs_dir(root: Path) -> Path:
-    try:
-        build = (yaml.safe_load((root / CONFIG_NAME).read_text()) or {}).get("build_dir", "build")
-    except (OSError, yaml.YAMLError):
-        build = "build"
-    return root / build / "jobs"
+    return root / load_config(root).data.get("build_dir", "build") / "jobs"
 
 
 def _now() -> str:

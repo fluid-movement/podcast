@@ -155,12 +155,10 @@ PREVIEW_TEXT = "This is a short preview of how this voice sounds with the curren
 
 def preview_voice(root: Path, voice: str, text: str | None = None) -> Path:
     """Render a short sample with the project's TTS settings into build/previews (cached by hash)."""
-    import yaml
+    from .project import load_config
 
-    from .project import CONFIG_NAME
-
-    cfg = yaml.safe_load((root / CONFIG_NAME).read_text()) or {}
-    tts = cfg.get("tts", {})
+    cfg = load_config(root).data
+    tts = cfg["tts"]
     ref_wav = root / "voices" / f"{voice}.wav"
     ref_txt = ref_wav.with_suffix(".txt")
     if not ref_wav.exists() or not ref_txt.exists():

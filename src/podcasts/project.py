@@ -38,6 +38,43 @@ def find_root(start: Path) -> Path:
     raise FormatError(f"no {CONFIG_NAME} found above {start}")
 
 
+SECTIONS = ("tts", "check", "audio", "script", "publish")
+
+
+@dataclass
+class ProjectConfig:
+    """podcast.yaml, loaded and validated once. `data` is the raw mapping."""
+    root: Path
+    data: dict
+
+    @property
+    def tts(self) -> dict:
+        return self.data["tts"]
+
+
+def load_config(root: Path) -> ProjectConfig:
+    """Read and validate podcast.yaml. Every problem is a FormatError naming the key."""
+    path = root / CONFIG_NAME
+    try:
+        data = yaml.safe_load(path.read_text())
+    except yaml.YAMLError as e:
+        raise FormatError(f"{CONFIG_NAME} is not valid YAML: {e}") from e
+    except OSError as e:
+        raise FormatError(f"cannot read {path}: {e}") from e
+    if data is None:
+        data = {}
+    if not isinstance(data, dict):
+        raise FormatError(f"{CONFIG_NAME} must be a YAML mapping, got {type(data).__name__}")
+    if "tts" not in data:
+        raise FormatError(f"{CONFIG_NAME}: 'tts' is missing (needs a tts: block with at least model:)")
+    for key in SECTIONS:
+        if key in data and not isinstance(data[key], dict):
+            raise FormatError(f"{CONFIG_NAME}: '{key}' must be a mapping, got {data[key]!r}")
+    if not isinstance(data["tts"].get("model"), str):
+        raise FormatError(f"{CONFIG_NAME}: 'tts.model' must be set to a model name")
+    return ProjectConfig(root, data)
+
+
 def deep_merge(base: dict, over: dict) -> dict:
     out = copy.deepcopy(base)
     for k, v in (over or {}).items():
@@ -91,8 +128,11 @@ class Lesson:
             path = path.with_name(path.name[: -len(SCRIPT_SUFFIX)] + ".md")
         root = find_root(path)
         meta, body, _ = split_frontmatter(path.read_text())
-        base = yaml.safe_load((root / CONFIG_NAME).read_text()) or {}
+        base = load_config(root).data
         lesson_over = {k: v for k, v in meta.items() if k in ("voice", "language", "tts", "check", "audio")}
+        for k in ("tts", "check", "audio"):
+            if k in lesson_over and not isinstance(lesson_over[k], dict):
+                raise FormatError(f"{path.name}: frontmatter '{k}' must be a mapping, got {lesson_over[k]!r}")
         script_over = {k: meta[k] for k in ("audience", "length") if k in meta}
         config = deep_merge(base, lesson_over)
         config["script"] = deep_merge(config.get("script", {}), script_over)

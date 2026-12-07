@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
 import os
 import shutil
@@ -19,7 +20,7 @@ os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
 
 from .project import (
     FormatError, Lesson, check_lesson, collision_error, config_report, episode_warnings, find_lessons,
-    find_root, lesson_collisions, lesson_status, set_values,
+    find_root, lesson_collisions, lesson_status, load_config, set_values,
 )
 
 app = typer.Typer(no_args_is_help=True, add_completion=False,
@@ -38,11 +39,7 @@ def _paths(paths: list[Path] | None) -> list[Path]:
 
 
 def _load(paths: list[Path] | None) -> list[Lesson]:
-    try:
-        return [Lesson.load(p) for p in find_lessons(_paths(paths))]
-    except FormatError as e:
-        typer.secho(f"error: {e}", fg="red", err=True)
-        raise typer.Exit(2)
+    return [Lesson.load(p) for p in find_lessons(_paths(paths))]
 
 
 def _project_lessons(lessons: list[Lesson]) -> list[Lesson]:
@@ -58,6 +55,30 @@ def _project_lessons(lessons: list[Lesson]) -> list[Lesson]:
     return lessons + [les for les in everyone if les.notes not in mine]
 
 
+def _fail(message: str, as_json: bool, code: int = 1):
+    """One clean error: a line on stderr, or {"error": ...} on stdout with --json. Never a traceback."""
+    if as_json:
+        print(json.dumps({"error": message}, indent=2))
+    else:
+        typer.secho(f"error: {message}", fg="red", err=True)
+    raise typer.Exit(code)
+
+
+def _clean_errors(fn):
+    """Every command fails cleanly: {"error": ...} on stdout with --json, else one line on stderr; exit 1."""
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except (typer.Exit, typer.Abort, KeyboardInterrupt, SystemExit):
+            raise
+        except Exception as e:
+            known = isinstance(e, (FormatError, OSError)) or type(e).__name__ == "FeedError"
+            msg = str(e) if known and str(e) else f"{type(e).__name__}: {e}"
+            _fail(msg, bool(kwargs.get("as_json")))
+    return wrapper
+
+
 def _stay_awake(name: str) -> None:
     """Re-exec under `awake run` so the Mac stays awake exactly as long as this command runs."""
     if os.environ.get("AWAKE_ID") or os.environ.get("PODCAST_NO_AWAKE") or not shutil.which("awake"):
@@ -66,6 +87,7 @@ def _stay_awake(name: str) -> None:
 
 
 @app.command()
+@_clean_errors
 def status(paths: Paths = None, as_json: Annotated[bool, typer.Option("--json")] = False):
     """Show each lesson's state: needs-script, script-outdated, needs-audio, audio-outdated or done."""
     rows = [lesson_status(lesson) for lesson in _load(paths)]
@@ -83,6 +105,7 @@ def status(paths: Paths = None, as_json: Annotated[bool, typer.Option("--json")]
 
 
 @app.command()
+@_clean_errors
 def check(paths: Paths = None, as_json: Annotated[bool, typer.Option("--json")] = False):
     """Validate lesson frontmatter, scripts and voices. Exits 1 if anything is wrong."""
     lessons = _load(paths)
@@ -107,6 +130,7 @@ def check(paths: Paths = None, as_json: Annotated[bool, typer.Option("--json")] 
 
 
 @app.command()
+@_clean_errors
 def script(paths: Paths = None, force: Annotated[bool, typer.Option(help="Overwrite existing scripts")] = False):
     """Write the spoken script (<name>.script.md) for each lesson with Claude."""
     from .scriptgen import generate_script
@@ -194,6 +218,7 @@ class _Tolerant:
 
 
 @app.command()
+@_clean_errors
 def render(paths: Paths = None,
            force: Annotated[bool, typer.Option(help="Re-assemble even if up to date")] = False,
            progress_json: Annotated[bool, typer.Option(
@@ -276,23 +301,9 @@ def render(paths: Paths = None,
         raise typer.Exit(1)
 
 
-def _fail(message: str, as_json: bool, code: int = 1):
-    """One clean error: a line on stderr, or {"error": ...} on stdout with --json. Never a traceback."""
-    if as_json:
-        print(json.dumps({"error": message}, indent=2))
-    else:
-        typer.secho(f"error: {message}", fg="red", err=True)
-    raise typer.Exit(code)
-
-
-def _feed_config(as_json: bool = False) -> tuple[Path, dict]:
-    import yaml
-
-    try:
-        root = find_root(Path.cwd())
-        return root, yaml.safe_load((root / "podcast.yaml").read_text()) or {}
-    except (FormatError, OSError, yaml.YAMLError) as e:
-        _fail(str(e), as_json, 2)
+def _feed_config() -> tuple[Path, dict]:
+    root = find_root(Path.cwd())
+    return root, load_config(root).data
 
 
 def _report(summary: dict, as_json: bool, lines: list[str]) -> None:
@@ -303,20 +314,19 @@ def _report(summary: dict, as_json: bool, lines: list[str]) -> None:
 
 
 @app.command()
+@_clean_errors
 def feed(as_json: Annotated[bool, typer.Option("--json")] = False):
     """Preview: build site/ (feed.xml, MP3s, cover) offline. New episodes get provisional dates; none are recorded."""
-    from .feed import FeedError, build_site
+    from .feed import build_site
 
-    root, cfg = _feed_config(as_json)
-    try:
-        summary = build_site(root, cfg)
-    except (FeedError, FormatError, OSError) as e:
-        _fail(str(e), as_json)
+    root, cfg = _feed_config()
+    summary = build_site(root, cfg)
     _report(summary, as_json, [f"built {summary['site']}: {summary['episodes']} episodes "
                                f"({summary['new_episodes']} new)", f"feed: {summary['feed_url']}"])
 
 
 @app.command()
+@_clean_errors
 def publish(as_json: Annotated[bool, typer.Option("--json")] = False,
             dry_run: Annotated[bool, typer.Option("--dry-run", help="Upload nothing; list unpublished changes.")] = False):
     """Upload the feed to the rclone remote in podcast.yaml (publish.remote); safe to repeat.
@@ -330,23 +340,21 @@ def publish(as_json: Annotated[bool, typer.Option("--json")] = False,
     {"published": bool, "new": [{"guid", "title"}], "changed": [{"guid", "title"}], "removed": [{"guid"}]};
     changed means different audio than published. With --json an error is {"error": "..."}.
     """
-    from .feed import FeedError, publish_site, unpublished_changes
+    from .feed import publish_site, unpublished_changes
 
-    root, cfg = _feed_config(as_json)
-    try:
-        if dry_run:
-            changes = unpublished_changes(root, cfg)
-            _report(changes, as_json, [f"{len(changes[k])} {k}" for k in ("new", "changed", "removed")])
-            return
-        summary = publish_site(root, cfg)
-    except (FeedError, FormatError, OSError) as e:
-        _fail(str(e), as_json)
+    root, cfg = _feed_config()
+    if dry_run:
+        changes = unpublished_changes(root, cfg)
+        _report(changes, as_json, [f"{len(changes[k])} {k}" for k in ("new", "changed", "removed")])
+        return
+    summary = publish_site(root, cfg)
     _report(summary, as_json, [f"published {summary['episodes']} episodes to {summary['remote']}"
                                f" ({summary['new_episodes']} new, {summary['updated_episodes']} updated, "
                                f"{len(summary['pruned'])} pruned)", f"subscribe to: {summary['feed_url']}"])
 
 
 @app.command()
+@_clean_errors
 def jobs(as_json: Annotated[bool, typer.Option("--json")] = False):
     """List running and recent render jobs with progress, ETA and the last log lines."""
     from .jobs import list_jobs
@@ -368,6 +376,7 @@ def jobs(as_json: Annotated[bool, typer.Option("--json")] = False):
 
 
 @app.command()
+@_clean_errors
 def cancel(job_id: Annotated[str, typer.Argument(help="Job id from `podcast jobs`")]):
     """Stop a running render (however it was started) and mark its job cancelled."""
     from .jobs import cancel_job
@@ -383,14 +392,11 @@ def cancel(job_id: Annotated[str, typer.Argument(help="Job id from `podcast jobs
 
 
 @app.command()
+@_clean_errors
 def config(file: Annotated[Path, typer.Argument(help="Lesson .md file")],
            as_json: Annotated[bool, typer.Option("--json")] = False):
     """Show a lesson's effective settings and where each value comes from (default or lesson)."""
-    try:
-        report = config_report(Lesson.load(file))
-    except (FormatError, OSError) as e:
-        typer.secho(f"error: {e}", fg="red", err=True)
-        raise typer.Exit(2)
+    report = config_report(Lesson.load(file))
     if as_json:
         print(json.dumps(report, indent=2))
         return
@@ -400,6 +406,7 @@ def config(file: Annotated[Path, typer.Argument(help="Lesson .md file")],
 
 
 @app.command("set")
+@_clean_errors
 def set_(file: Annotated[Path, typer.Argument(help="Lesson .md file (any lesson with --project)")],
          assignments: Annotated[list[str], typer.Argument(help="key=value; dotted keys, YAML values")],
          project: Annotated[bool, typer.Option("--project", help="Edit podcast.yaml instead")] = False):
@@ -418,6 +425,7 @@ def set_(file: Annotated[Path, typer.Argument(help="Lesson .md file (any lesson 
 
 
 @voice_app.command("add")
+@_clean_errors
 def voice_add(name: str, clip: Path,
               seconds: Annotated[float, typer.Option(help="Target reference length")] = 15.0):
     """Save a reference voice: trim the clip at a pause near --seconds and transcribe it."""
@@ -430,6 +438,7 @@ def voice_add(name: str, clip: Path,
 
 
 @voice_app.command("list")
+@_clean_errors
 def voice_list(as_json: Annotated[bool, typer.Option("--json")] = False):
     """List saved voices."""
     from .voices import list_voices
@@ -448,6 +457,7 @@ def voice_list(as_json: Annotated[bool, typer.Option("--json")] = False):
 
 
 @app.command()
+@_clean_errors
 def preview(voice: str,
             text: Annotated[Optional[str], typer.Option("--text", help="Sample text")] = None,
             out: Annotated[Optional[Path], typer.Option("--out", help="Also copy the WAV here")] = None):
@@ -469,6 +479,7 @@ def preview(voice: str,
 
 
 @app.command("install-skill")
+@_clean_errors
 def install_skill(dest: Annotated[Optional[Path], typer.Option(help="Skills folder")] = None):
     """Link the podcast-lesson agent skill into ~/.claude/skills (stays in sync with this repo)."""
     root = find_root(Path.cwd())
