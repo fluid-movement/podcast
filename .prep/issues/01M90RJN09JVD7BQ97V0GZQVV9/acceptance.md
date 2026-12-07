@@ -1,0 +1,2 @@
+- [x] All child issues are resolved (done or dropped)
+- [x] Full checks pass: uv run pytest -q and go test/vet in tui
