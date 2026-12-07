@@ -799,3 +799,31 @@ def test_dry_run_never_runs_ffprobe(project, monkeypatch):
     res = runner.invoke(app, ["publish", "--dry-run", "--json"])
     out = json.loads(res.stdout)
     assert res.exit_code == 0 and len(out["new"]) == 1
+
+
+@needs_rclone
+def test_retry_after_failure_past_the_feed_keeps_dates_of_episodes_already_live(project, monkeypatch):
+    """Found by the stateful suite: feed.xml went out, the manifest upload failed, the retry re-dated the episode."""
+    dest = _local_remote(project)
+    _lesson(project, "01-find", "A", 1, b"a")
+    _publish(project)
+    _lesson(project, "02-score", "B", 2, b"b")
+    real = subprocess.run
+
+    def fail_manifest(cmd, **kw):
+        res = real(cmd, **kw)
+        if cmd[:2] == ["rclone", "copyto"] and cmd[2].endswith(".new"):
+            return subprocess.CompletedProcess(cmd, 1, "", "injected failure")
+        return res
+
+    monkeypatch.setattr(feed_mod.subprocess, "run", fail_manifest)
+    with pytest.raises(feed_mod.FeedError, match="injected failure"):
+        _publish(project, now=T0 + timedelta(days=1))
+    monkeypatch.setattr(feed_mod.subprocess, "run", real)
+
+    def dates():
+        return {i.findtext("guid"): i.findtext("pubDate") for i in ET.parse(dest / "feed.xml").getroot().iter("item")}
+
+    live = dates()
+    _publish(project, now=T0 + timedelta(days=2))
+    assert dates() == live and len(live) == 2

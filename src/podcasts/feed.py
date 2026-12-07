@@ -669,6 +669,14 @@ def publish_site(root: Path, config: dict, now: datetime | None = None) -> dict:
             live = _fetch_text(remote, FEED_FILE, env, creds, site)
             previous = (_manifest_from_feed(live, _dest(remote, FEED_FILE)) if live is not None
                         else load_cached_manifest(site))
+        else:  # a publish that failed after the feed went out left episodes in feed.xml the manifest never saw
+            live = _fetch_text(remote, FEED_FILE, env, creds, site)
+            if live is not None:
+                try:
+                    for guid, entry in _manifest_from_feed(live, _dest(remote, FEED_FILE)).episodes.items():
+                        previous.episodes.setdefault(guid, entry)
+                except FeedError:
+                    pass  # an unusable live feed is replaced by this publish; the manifest has the dates
         summary = _build_locked(root, config, base, episodes, previous or Manifest(), now)
         new: Manifest = summary.pop("_manifest")
         listing = _files_from(site, sorted(new.files()))
