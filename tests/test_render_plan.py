@@ -40,7 +40,7 @@ Second paragraph of speech.
 
 More speech here.
 """
-NOTES = '---\ntitle: "A"\nseries: Elasticsearch\nepisode: 1\n---\n\nNotes.\n'
+NOTES = '---\nid: es-01-a\ntitle: "A"\nseries: Elasticsearch\nepisode: 1\n---\n\nNotes.\n'
 
 
 @pytest.fixture

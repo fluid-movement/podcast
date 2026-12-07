@@ -37,7 +37,7 @@ def test_set_rejects_bad_type(tmp_path: Path):
     (tmp_path / "voices" / "lecturer_male.txt").write_text("hi\n")
     lesson = tmp_path / "lessons" / "s" / "01-a.md"
     lesson.parent.mkdir(parents=True)
-    lesson.write_text("---\ntitle: A\n---\nnotes\n")
+    lesson.write_text("---\nid: s-01-a\ntitle: A\n---\nnotes\n")
     before = lesson.read_bytes()
     res = subprocess.run([sys.executable, "-m", "podcasts.cli", "set", str(lesson), "tts.temperature=abc"],
                          capture_output=True, text=True, cwd=tmp_path)

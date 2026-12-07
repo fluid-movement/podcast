@@ -19,7 +19,7 @@ from email.utils import format_datetime
 from pathlib import Path
 from urllib.parse import quote
 
-from .project import FormatError, collision_error, Lesson, _slug, find_lessons, lesson_status, parse_script
+from .project import FormatError, id_error, Lesson, find_lessons, lesson_status, parse_script
 
 SITE_DIR = "site"
 STATE_FILE = ".published.json"   # the published manifest: in the bucket next to feed.xml, cached in site/
@@ -208,7 +208,7 @@ def collect_episodes(root: Path, probe: bool = True) -> list[Episode]:
     if not lessons_dir.is_dir():
         return []
     loaded = [Lesson.load(path) for path in find_lessons([lessons_dir])]
-    clash = collision_error(loaded)
+    clash = id_error(loaded)
     if clash:
         raise FormatError(clash)
     episodes = []
@@ -225,11 +225,10 @@ def collect_episodes(root: Path, probe: bool = True) -> list[Episode]:
             except FeedError as e:
                 raise FeedError(f"lesson {lesson.notes.name}: {e}") from e
         digest = _file_digest(audio)
-        series = _slug(lesson.series)
         episodes.append(Episode(
-            lesson=lesson, guid=f"{series}/{lesson.slug}", title=episode_title(lesson),
+            lesson=lesson, guid=lesson.key, title=episode_title(lesson),
             description=_description(lesson), audio=audio, digest=digest, size=audio.stat().st_size,
-            seconds=seconds, rel_url=f"episodes/{series}/{_slug(lesson.slug)}-{digest}.mp3", state=state))
+            seconds=seconds, rel_url=f"episodes/{lesson.key}-{digest}.mp3", state=state))
     return episodes
 
 
@@ -476,7 +475,7 @@ def _assign_dates(episodes: list[Episode], manifest: Manifest, now: datetime | N
     now = (now or datetime.now(timezone.utc)).replace(microsecond=0)
     dates: dict[str, datetime] = {}
     fresh = 0
-    for ep in sorted(episodes, key=lambda e: (e.lesson.series, e.number or 0, e.lesson.slug)):
+    for ep in sorted(episodes, key=lambda e: (e.lesson.series, e.number or 0, e.guid)):
         recorded = manifest.episodes.get(ep.guid)
         if recorded:
             dates[ep.guid] = datetime.fromisoformat(recorded["pub_date"])
@@ -493,11 +492,10 @@ def _build_locked(root: Path, config: dict, base: str, episodes: list[Episode], 
 
     # audio: copy every file atomically; name, size and hash come from the bytes actually copied
     for ep in episodes:
-        series = _slug(ep.lesson.series)
         try:
-            tmp, digest, size = _copy_hashed(ep.audio, site / "episodes" / series)
+            tmp, digest, size = _copy_hashed(ep.audio, site / "episodes")
             ep.digest, ep.size = digest, size
-            ep.rel_url = f"episodes/{series}/{_slug(ep.lesson.slug)}-{digest}.mp3"
+            ep.rel_url = f"episodes/{ep.guid}-{digest}.mp3"
             _install(tmp, site / ep.rel_url, size)
         except OSError as e:
             raise FeedError(f"cannot copy {ep.audio.name} into site/: {e}") from e

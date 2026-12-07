@@ -7,19 +7,15 @@ import subprocess
 
 import yaml
 
-from .project import Lesson, parse_script
+from .project import DEFAULT_AUDIENCE, DEFAULT_LENGTH, Lesson, parse_script, script_state, sha
 
 
 def build_brief(lesson: Lesson) -> str:
     s = lesson.config.get("script", {})
     lines = [
-        f"Lesson title: {lesson.title}",
-        f"Series: {lesson.series}",
-        f"Audience: {s.get('audience', 'software engineer')}",
-        f"Target length: {s.get('length', '15min')}",
+        f"Audience: {s.get('audience', DEFAULT_AUDIENCE)}",
+        f"Target length: {s.get('length', DEFAULT_LENGTH)}",
     ]
-    if lesson.meta.get("episode"):
-        lines.append(f"Episode number in series: {lesson.meta['episode']}")
     if lesson.meta.get("prompt"):
         lines += ["", "Specific instructions for this lesson:", str(lesson.meta["prompt"]).strip()]
     lines += ["", "Lesson notes:", "<notes>", lesson.body.strip(), "</notes>", "",
@@ -27,7 +23,18 @@ def build_brief(lesson: Lesson) -> str:
     return "\n".join(lines)
 
 
-def generate_script(lesson: Lesson, log=print) -> str:
+class HandEdited(RuntimeError):
+    pass
+
+
+def generate_script(lesson: Lesson, log=print, force: bool = False) -> str:
+    """Write the lesson's script. A script whose body differs from its body_sha was edited by hand:
+    refuse unless `force`, and then keep the old file as <name>.script.md.prev."""
+    path = lesson.script_path
+    if path.exists() and not force and script_state(lesson)[1]:
+        raise HandEdited(f"{path.name} was edited by hand; --force rewrites it and keeps the old file as "
+                         f"{path.name}.prev")
+    lesson.key  # no id: refuse before spending a generation
     claude = shutil.which("claude")
     if not claude:
         raise RuntimeError("`claude` CLI not found on PATH; it writes the scripts")
@@ -58,10 +65,12 @@ def generate_script(lesson: Lesson, log=print) -> str:
     else:
         raise RuntimeError("script still breaks the format after a retry: " + "; ".join(problems))
 
-    front = {"title": lesson.title, "series": lesson.series, "notes_hash": lesson.notes_hash,
-             "generated_by": "claude" + (f" ({model})" if model else "")}
+    front = {"id": lesson.id, "inputs": lesson.script_inputs, "body_sha": sha(body.strip()),
+             "writer": lesson.script_writer}
     text = "---\n" + yaml.safe_dump(front, sort_keys=False) + "---\n\n" + body + "\n"
-    lesson.script_path.write_text(text)
+    if path.exists():
+        path.with_name(path.name + ".prev").write_text(path.read_text())
+    path.write_text(text)
     return text
 
 

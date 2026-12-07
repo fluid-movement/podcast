@@ -34,7 +34,7 @@ func realRunner(t *testing.T) *Runner {
 		"publish:\n  remote: r2:lessons\n  base_url: https://pub.example.dev\n")
 	write("voices/v1.wav", "wav")
 	write("voices/v1.txt", "Reference.\n")
-	write("lessons/s/01-a.md", "---\ntitle: A\nseries: S\n---\n\nSome notes.\n")
+	write("lessons/s/01-a.md", "---\nid: s-01-a\ntitle: A\nseries: S\n---\n\nSome notes.\n")
 	wrapper := filepath.Join(dir, "podcast-real.sh")
 	write("podcast-real.sh", "#!/bin/sh\nexec uv run --project '"+repo+"' python '"+
 		filepath.Join(repo, "tests", "fake_podcast.py")+"' \"$@\"\n")

@@ -18,11 +18,12 @@ PAUSE_RE = re.compile(r"^\[pause\s+(\d+(?:\.\d+)?)s\]$")
 
 # Frontmatter keys a lesson may set. Anything else is reported by `podcast check`.
 LESSON_KEYS = {
-    "title", "series", "episode", "voice", "format", "length", "audience", "prompt",
+    "id", "title", "series", "episode", "voice", "format", "length", "audience", "prompt",
     "pronounce", "language", "tts", "check", "audio", "script", "description",
 }
-# Frontmatter keys that feed the script prompt (scriptgen.build_brief) and so decide "script-outdated".
-SCRIPT_KEYS = ("title", "series", "episode", "prompt", "audience", "length", "format", "language")
+ID_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+DEFAULT_AUDIENCE = "software engineer"
+DEFAULT_LENGTH = "15min"
 FORMATS = {"lecture"}  # "dialogue" later
 
 
@@ -139,8 +140,24 @@ class Lesson:
         return cls(notes=path, root=root, meta=meta, body=body, config=config)
 
     @property
-    def script_path(self) -> Path:
+    def sibling_script(self) -> Path:
         return self.notes.with_name(self.notes.stem + SCRIPT_SUFFIX)
+
+    @property
+    def script_path(self) -> Path:
+        """The script that carries this lesson's id (anywhere under lessons/), else the file next to the notes."""
+        sib = self.sibling_script
+        lid = self.id
+        if lid is None:
+            return sib
+        if sib.exists() and script_meta(sib).get("id") == lid:
+            return sib
+        lessons = self.root / "lessons"
+        if lessons.is_dir():
+            for f in sorted(lessons.rglob("*" + SCRIPT_SUFFIX)):
+                if f != sib and script_meta(f).get("id") == lid:
+                    return f
+        return sib
 
     @property
     def slug(self) -> str:
@@ -155,23 +172,40 @@ class Lesson:
         return self.meta.get("title") or self.slug
 
     @property
-    def notes_hash(self) -> str:
-        """Hash of what the script is generated from: the body and the frontmatter keys scriptgen uses.
-
-        Feed-only keys (description) and audio-only keys (voice, tts, audio, pronounce; see render_hash)
-        are left out so editing them does not make the script outdated."""
-        keys = {k: self.meta.get(k) for k in SCRIPT_KEYS}
-        return sha(yaml.safe_dump(keys, sort_keys=True), self.body)
+    def id(self) -> str | None:
+        v = self.meta.get("id")
+        return v.strip() if isinstance(v, str) and v.strip() else None
 
     @property
-    def legacy_notes_hash(self) -> str:
-        """The hash scripts carried before notes_hash narrowed down: the whole notes file."""
-        return sha(self.notes.read_text())
+    def suggested_id(self) -> str:
+        return f"{_slug(self.series)}-{_slug(self.slug)}"
+
+    @property
+    def id_hint(self) -> str:
+        return f"{self.notes.name}: has no id; add this line to its frontmatter: id: {self.suggested_id}"
+
+    @property
+    def script_inputs(self) -> str:
+        """What Claude is given: notes body, the lesson's prompt, audience and length. Title, series and
+        episode number are not inputs, so renaming or renumbering never makes a script outdated."""
+        s = self.config.get("script") or {}
+        return sha(self.body.strip(), str(self.meta.get("prompt") or "").strip(),
+                   str(s.get("audience", DEFAULT_AUDIENCE)), str(s.get("length", DEFAULT_LENGTH)))
+
+    @property
+    def script_writer(self) -> str:
+        """Stamp of the script prompt file and model; a change only produces a project notice."""
+        pf = self.root / "prompts" / "script_writer.md"
+        data = pf.read_bytes() if pf.is_file() else b""
+        return sha(data, str((self.config.get("script") or {}).get("model") or ""))
 
     @property
     def key(self) -> str:
-        """Names the lesson's MP3s (episodes/<key>.<plan12>.mp3). Path-derived until lessons carry an id."""
-        return f"{_slug(self.series)}__{self.slug}"
+        """The lesson's id: feed GUID and MP3 name (episodes/<id>.<plan12>.mp3)."""
+        lid = self.id
+        if lid is None:
+            raise FormatError(self.id_hint)
+        return lid
 
     def pronunciations(self) -> dict[str, str]:
         table: dict[str, str] = {}
@@ -180,6 +214,18 @@ class Lesson:
             table.update(yaml.safe_load((self.root / p).read_text()) or {})
         table.update(self.meta.get("pronounce") or {})
         return {str(k): str(v) for k, v in table.items()}
+
+
+def script_meta(path: Path) -> dict:
+    """A script's frontmatter; {} when it cannot be read."""
+    try:
+        return split_frontmatter(path.read_text())[0]
+    except (FormatError, OSError):
+        return {}
+
+
+def script_body_sha(text: str) -> str:
+    return sha(split_frontmatter(text)[1].strip())
 
 
 def _slug(s: str) -> str:
@@ -331,6 +377,12 @@ def check_lesson(lesson: Lesson) -> list[str]:
 
     problems = [f"{lesson.notes.name}: {p}" for p in check_settings(lesson.config, lesson.root)]
     problems += [f"{lesson.notes.name}: {p}" for p in r2_problems(lesson.config, lesson.root)]
+    if lesson.id is None:
+        problems.append(lesson.id_hint if "id" not in lesson.meta else
+                        f"{lesson.notes.name}: id must be non-empty text, e.g. id: {lesson.suggested_id}")
+    elif not ID_RE.match(lesson.id):
+        problems.append(f"{lesson.notes.name}: id '{lesson.id}' must be lowercase letters, digits and single "
+                        f"hyphens, e.g. id: {lesson.suggested_id}")
     unknown = set(lesson.meta) - LESSON_KEYS
     if unknown:
         problems.append(f"{lesson.notes.name}: unknown frontmatter keys: {', '.join(sorted(unknown))}")
@@ -361,32 +413,37 @@ def check_lesson(lesson: Lesson) -> list[str]:
     return problems
 
 
-def lesson_collisions(lessons: list[Lesson]) -> dict[Path, list[str]]:
-    """Lessons that would share an MP3 name or feed GUID, by notes path -> messages naming both files."""
-    groups: dict[tuple[str, str], list[Lesson]] = {}
+def duplicate_ids(lessons: list[Lesson]) -> dict[Path, list[str]]:
+    """Lessons sharing an id, by notes path -> messages naming both notes files."""
+    groups: dict[str, list[Lesson]] = {}
     for les in lessons:
-        for what, key in (("MP3 name", les.key),
-                          ("feed GUID", f"{_slug(les.series)}/{les.slug}"),
-                          ("feed file name", f"{_slug(les.series)}/{_slug(les.slug)}")):
-            groups.setdefault((what, key), []).append(les)
+        if les.id is not None:
+            groups.setdefault(les.id, []).append(les)
     out: dict[Path, list[str]] = {}
-    for (what, key), group in groups.items():
+    for lid, group in groups.items():
         if len(group) < 2:
             continue
         for les in group:
             others = ", ".join(str(o.notes.relative_to(o.root)) for o in group if o is not les)
-            msg = (f"{les.notes.name}: shares its {what} ({key}) with {others}; rename a file or "
-                   f"change the series so they differ")
-            if msg not in out.setdefault(les.notes, []):
-                out[les.notes].append(msg)
+            out.setdefault(les.notes, []).append(
+                f"{les.notes.name}: id '{lid}' is also used by {others}; every lesson needs its own id")
     return out
 
 
-def collision_error(lessons: list[Lesson]) -> str | None:
-    found = lesson_collisions(lessons)
+def duplicate_id_error(lessons: list[Lesson]) -> str | None:
+    found = duplicate_ids(lessons)
     if not found:
         return None
-    return "lessons collide:\n  " + "\n  ".join(m for msgs in found.values() for m in msgs)
+    return "duplicate lesson ids:\n  " + "\n  ".join(m for msgs in found.values() for m in msgs)
+
+
+def id_error(lessons: list[Lesson], project: list[Lesson] | None = None) -> str | None:
+    """Refusal text for lessons without an id (with the exact line to paste) or with a duplicate one."""
+    missing = [f"{les.notes.relative_to(les.root)}: has no id; add this line to its frontmatter: "
+               f"id: {les.suggested_id}" for les in lessons if les.id is None]
+    if missing:
+        return "lessons need an id:\n  " + "\n  ".join(missing)
+    return duplicate_id_error(project or lessons)
 
 
 def episode_warnings(lessons: list[Lesson]) -> list[str]:
@@ -401,41 +458,56 @@ def episode_warnings(lessons: list[Lesson]) -> list[str]:
             for (_, ep), g in seen.items() if len(g) > 1]
 
 
-def _migrate_notes_hash(lesson: Lesson) -> None:
-    """Rewrite a script's old whole-file notes_hash to the current one; only that frontmatter line changes."""
-    text = lesson.script_path.read_text()
-    end = text.find("\n---", 4)
-    head = re.sub(r"(?m)^notes_hash:.*$", f"notes_hash: {lesson.notes_hash}", text[:end], count=1)
-    lesson.script_path.write_text(head + text[end:])
+def script_state(lesson: Lesson) -> tuple[bool, bool]:
+    """(stale, hand_edited) for the lesson's script. Reads only.
+
+    Stale iff the inputs it was written from differ from the current ones. Hand-edited iff its body
+    differs from the body_sha recorded when it was written."""
+    smeta = script_meta(lesson.script_path)
+    stale = smeta.get("inputs") not in (None, lesson.script_inputs)
+    sha_ = smeta.get("body_sha")
+    return stale, sha_ is not None and sha_ != script_body_sha(lesson.script_path.read_text())
+
+
+def writer_notice(lessons: list[Lesson]) -> str | None:
+    """One project notice when scripts were written with another prompt file or model than the current."""
+    n = sum(1 for les in lessons if les.script_path.exists()
+            and script_meta(les.script_path).get("writer") not in (None, les.script_writer))
+    if not n:
+        return None
+    return f"{n} script{'s' if n > 1 else ''} written with an older prompt or model"
+
+
+def model_warning(config: dict) -> str | None:
+    if not (config.get("script") or {}).get("model"):
+        return "script.model is not set in podcast.yaml; pin the model that writes scripts (e.g. opus)"
+    return None
 
 
 def lesson_status(lesson: Lesson) -> dict:
-    """State of a lesson. Audio is done iff the MP3 for the current render plan exists."""
+    """State of a lesson. Audio is done iff the MP3 for the current render plan exists. Writes nothing."""
     from .plan import audio_path, chunk_cache_dir, current_audio, episode_files, plan
 
     script_exists = lesson.script_path.exists()
-    script_stale = False
+    script_stale = hand_edited = False
     if script_exists:
-        smeta, _, _ = split_frontmatter(lesson.script_path.read_text())
-        if smeta.get("notes_hash") == lesson.legacy_notes_hash != lesson.notes_hash:
-            _migrate_notes_hash(lesson)
-            smeta["notes_hash"] = lesson.notes_hash
-        script_stale = smeta.get("notes_hash") not in (None, lesson.notes_hash)
+        script_stale, hand_edited = script_state(lesson)
+    has_id = lesson.id is not None
     p = None
     if script_exists:
         try:
             p = plan(lesson)
         except FormatError:
             p = None  # unplannable (bad script, missing voice): `problems` says why
-    audio = current_audio(lesson, p)
-    current = p is not None and audio_path(lesson, p).exists()
+    audio = current_audio(lesson, p) if has_id else None
+    current = has_id and p is not None and audio_path(lesson, p).exists()
     if not script_exists:
         state = "needs-script"
     elif script_stale:
         state = "script-outdated"
     elif current:
         state = "done"
-    elif episode_files(lesson):
+    elif has_id and episode_files(lesson):
         state = "audio-outdated"
     else:
         state = "needs-audio"
@@ -444,12 +516,14 @@ def lesson_status(lesson: Lesson) -> dict:
         todo = len(p.missing_chunks(chunk_cache_dir(lesson.root)))
     problems = check_lesson(lesson)
     return {
+        "id": lesson.id,
         "notes": str(lesson.notes.relative_to(lesson.root)),
         "script": str(lesson.script_path.relative_to(lesson.root)) if script_exists else None,
         "audio": str(audio.relative_to(lesson.root)) if audio else None,
         "title": lesson.title,
         "series": lesson.series,
         "state": state,
+        "hand_edited": hand_edited,
         "chunks_to_synthesize": todo,
         "reencode_only": todo == 0 if todo is not None else None,
         "problems": problems,

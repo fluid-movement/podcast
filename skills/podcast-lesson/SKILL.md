@@ -40,6 +40,7 @@ turns notes into a script with `prompts/script_writer.md`.
 
 ```markdown
 ---
+id: elasticsearch-02-mappings          # required: unique readable slug, never changes
 title: "Mappings and analyzers"        # required
 series: Elasticsearch                  # defaults to the folder name
 episode: 2
@@ -57,7 +58,12 @@ pronounce:                             # optional: spoken forms for this lesson
 - Code and API snippets are fine here; the script writer turns them into speech
 ```
 
-Allowed frontmatter keys: title, series, episode, voice, format, length, audience, prompt,
+Always write `id:` when you create notes: `<series-slug>-NN-short-name` (lowercase letters, digits,
+hyphens), unique across the project. It is the lesson's identity (feed GUID, MP3 name, script pairing)
+and must never change afterwards, even if the file or title is renamed. `podcast check` refuses notes
+without one and prints the line to paste.
+
+Allowed frontmatter keys: id, title, series, episode, voice, format, length, audience, prompt,
 pronounce, language, and overrides of the `tts`, `check`, `audio`, `script` settings. `format`
 is `lecture` (the only supported value for now).
 
@@ -82,12 +88,12 @@ Start it in the background and tell the user where the episodes will appear:
 podcast render lessons/<series-slug>      # writes missing scripts, renders, skips finished lessons
 ```
 
-Episodes land in `episodes/<series>/NN-short-name.mp3` with chapters. Spoken scripts are written
+Episodes land in `episodes/<id>.<hash>.mp3` with chapters. Spoken scripts are written
 next to the notes as `NN-short-name.script.md`; the user may edit them and re-render (only changed
-paragraphs are re-rendered). `podcast script <file> --force` rewrites a script after the notes changed.
+paragraphs are re-rendered). `podcast script <file>` rewrites scripts whose notes changed; a script you edited refuses without `--force`.
 
 ## Writing a script directly
 
 Only if the user asks you to write the spoken script yourself: read `prompts/script_writer.md` and
-follow it exactly, write `NN-short-name.script.md` with frontmatter `title` and `series`, and run
+follow it exactly, write `NN-short-name.script.md` with frontmatter `id:` (the notes' id), and run
 `podcast check` on it.

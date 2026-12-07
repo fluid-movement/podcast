@@ -17,7 +17,7 @@ from typer.testing import CliRunner
 from podcasts import feed as feed_mod
 from podcasts.cli import app
 from audio_helpers import drop_audio, put_audio
-from podcasts.project import Lesson, check_lesson
+from podcasts.project import Lesson, _slug, check_lesson
 
 runner = CliRunner()
 ITUNES = "{http://www.itunes.com/dtds/podcast-1.0.dtd}"
@@ -29,7 +29,7 @@ def _lesson(root: Path, slug: str, title: str, episode: int, audio: bytes, extra
     d = root / "lessons" / "es"
     d.mkdir(parents=True, exist_ok=True)
     notes = d / f"{slug}.md"
-    notes.write_text(f'---\ntitle: "{title}"\nseries: Elasticsearch\nepisode: {episode}\n{extra}---\n\nNotes & <more>.\n')
+    notes.write_text(f'---\nid: elasticsearch-{_slug(slug)}\ntitle: "{title}"\nseries: Elasticsearch\nepisode: {episode}\n{extra}---\n\nNotes & <more>.\n')
     (d / f"{slug}.script.md").write_text("## Finding documents\n\nHello there.\n\n## Scoring\n\nMore speech.\n")
     lesson = Lesson.load(notes)
     put_audio(lesson, audio)
@@ -86,17 +86,17 @@ def test_feed_contents(project):
     assert cover.startswith(PREFIX + "cover-") and ch.findtext("image/url") == cover
 
     items = _items(project)
-    one = items["elasticsearch/01-find"]
+    one = items["elasticsearch-01-find"]
     assert one.findtext("title") == "Elasticsearch 1: How Elasticsearch finds your documents"
     assert one.findtext("description") == "A tour & <overview>."
     enc = one.find("enclosure")
     assert enc.get("type") == "audio/mpeg" and enc.get("length") == str(len(b"audio-one"))
-    assert enc.get("url").startswith(PREFIX + "episodes/elasticsearch/01-find-")
+    assert enc.get("url").startswith(PREFIX + "episodes/elasticsearch-01-find-")
     assert (project / "site" / enc.get("url").removeprefix(PREFIX)).read_bytes() == b"audio-one"
     assert one.findtext(ITUNES + "duration") == "0:12:34"
     assert one.find("guid").get("isPermaLink") == "false"
     # no description key: the script's chapter headings
-    assert items["elasticsearch/02-score"].findtext("description") == "In this episode: Finding documents, Scoring"
+    assert items["elasticsearch-02-score"].findtext("description") == "In this episode: Finding documents, Scoring"
     # the cover is square and big enough
     from PIL import Image
     w, h = Image.open(project / "site" / cover.removeprefix(PREFIX)).size
@@ -115,12 +115,12 @@ def test_outdated_lessons_stay_in_feed_without_mp3_they_do_not(project):
     summary = _build(project)
     assert summary["episodes"] == 2 and set(_items(project)) == guid_before
     states = {i["guid"]: i["state"] for i in summary["items"]}
-    assert states["elasticsearch/02-score"] == "audio-outdated" and before["episodes"] == 2
+    assert states["elasticsearch-02-score"] == "audio-outdated" and before["episodes"] == 2
     drop_audio(stale)  # no MP3: not in the feed
-    assert set(_items_after(project)) == {"elasticsearch/01-find"}
+    assert set(_items_after(project)) == {"elasticsearch-01-find"}
     stale.notes.unlink()
     stale.script_path.unlink()
-    assert set(_items_after(project)) == {"elasticsearch/01-find"}
+    assert set(_items_after(project)) == {"elasticsearch-01-find"}
 
 
 def _items_after(root: Path):
@@ -134,7 +134,7 @@ def test_control_characters_and_self_link(project):
     tree = ET.parse(project / "site" / "feed.xml")
     link = tree.getroot().find("channel/{http://www.w3.org/2005/Atom}link")
     assert link.get("rel") == "self" and link.get("href") == PREFIX + "feed.xml"
-    assert "BadTitle" in _items(project)["elasticsearch/01-find"].findtext("title")
+    assert "BadTitle" in _items(project)["elasticsearch-01-find"].findtext("title")
 
 
 def test_url_path_encodes_segments():
@@ -156,7 +156,7 @@ def test_rerender_keeps_guid_and_pubdate_but_changes_url(project):
     dest = _local_remote(project)
     lesson = _lesson(project, "01-find", "A", 1, b"first")
     _publish(project)
-    before = _items(project)["elasticsearch/01-find"]
+    before = _items(project)["elasticsearch-01-find"]
     old_url = before.find("enclosure").get("url")
 
     # re-render: new audio, same lesson; a new lesson appears later
@@ -164,11 +164,11 @@ def test_rerender_keeps_guid_and_pubdate_but_changes_url(project):
     _lesson(project, "02-score", "B", 2, b"b")
     _publish(project, now=T0 + timedelta(days=3))
     items = _items(project)
-    after = items["elasticsearch/01-find"]
+    after = items["elasticsearch-01-find"]
     assert after.findtext("guid") == before.findtext("guid")
     assert after.findtext("pubDate") == before.findtext("pubDate")
     assert after.find("enclosure").get("url") != old_url
-    assert items["elasticsearch/02-score"].findtext("pubDate") != after.findtext("pubDate")
+    assert items["elasticsearch-02-score"].findtext("pubDate") != after.findtext("pubDate")
     # the superseded audio is gone from site/
     assert not (project / "site" / old_url.removeprefix(PREFIX)).exists()
     # the manifest is in the bucket, cached in the gitignored site/ folder
@@ -293,7 +293,7 @@ def test_awkward_file_name_url_resolves_to_uploaded_object(project, tmp_path_fac
     _edit_config(project, remote=str(dest))
     res = runner.invoke(app, ["publish"])
     assert res.exit_code == 0, res.output
-    item = _items(project)["elasticsearch/" + lesson.slug]
+    item = _items(project)[lesson.id]
     enc = item.find("enclosure")
     key = unquote(enc.get("url").removeprefix(PREFIX))
     assert (dest / key).is_file() and (dest / key).stat().st_size == int(enc.get("length"))
@@ -306,43 +306,19 @@ def _status(lesson_path) -> str:
     return lesson_status(Lesson.load(lesson_path))["state"]
 
 
-def _set_hash(lesson: Lesson, value: str) -> None:
-    lesson.script_path.write_text(f"---\nnotes_hash: {value}\n---\n\n## A\n\nHello there.\n")
+def _set_inputs(lesson: Lesson) -> None:
+    lesson.script_path.write_text(f"---\nid: {lesson.id}\ninputs: {lesson.script_inputs}\n---\n\n## A\n\nHello there.\n")
     put_audio(lesson, b"mp3")
 
 
 def test_feed_only_edit_keeps_lesson_done(project):
     lesson = _lesson(project, "01-a", "A", 1, b"mp3")
-    _set_hash(lesson, lesson.notes_hash)
+    _set_inputs(lesson)
     assert _status(lesson.notes) == "done"
     lesson.notes.write_text(lesson.notes.read_text().replace("episode: 1\n", "episode: 1\ndescription: Hi\n"))
     assert _status(lesson.notes) == "done"
     lesson.notes.write_text(lesson.notes.read_text().replace("Notes &", "Other notes &"))
     assert _status(lesson.notes) == "script-outdated"
-
-
-def test_script_key_edit_makes_script_outdated(project):
-    lesson = _lesson(project, "01-a", "A", 1, b"mp3")
-    _set_hash(lesson, lesson.notes_hash)
-    lesson.notes.write_text(lesson.notes.read_text().replace('title: "A"', 'title: "B"'))
-    assert _status(lesson.notes) == "script-outdated"
-
-
-def test_legacy_notes_hash_still_accepted(project):
-    lesson = _lesson(project, "01-a", "A", 1, b"mp3")
-    _set_hash(lesson, lesson.legacy_notes_hash)
-    assert _status(lesson.notes) == "done"
-
-
-def test_legacy_script_migrates_and_survives_description_edit(project):
-    lesson = _lesson(project, "01-a", "A", 1, b"mp3")
-    _set_hash(lesson, lesson.legacy_notes_hash)
-    body = lesson.script_path.read_text().split("---\n", 2)[2]
-    assert _status(lesson.notes) == "done"  # migrates on read
-    text = lesson.script_path.read_text()
-    assert f"notes_hash: {lesson.notes_hash}" in text and text.split("---\n", 2)[2] == body
-    lesson.notes.write_text(lesson.notes.read_text().replace("episode: 1\n", "episode: 1\ndescription: Hi\n"))
-    assert _status(lesson.notes) == "done"
 
 
 def test_slug_transliterates_accents_and_keeps_ascii():
@@ -357,43 +333,13 @@ def test_slug_transliterates_accents_and_keeps_ascii():
 def _plain(root: Path, rel: str, series: str, extra: str = "") -> Path:
     path = root / "lessons" / rel
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(f"---\ntitle: T\nseries: {series}\n{extra}---\n\nBody.\n")
+    path.write_text(f"---\nid: {_slug(series)}-{_slug(rel)}\ntitle: T\nseries: {series}\n{extra}---\n\nBody.\n")
     return path
 
 
 def _check_json(root: Path):
     res = runner.invoke(app, ["check", "--json"])
     return res, json.loads(res.stdout)
-
-
-def test_check_reports_collisions_naming_both_files(project):
-    _plain(project, "a/01-x.md", "Foo Bar")
-    _plain(project, "b/01-x.md", "foo-bar")
-    _plain(project, "c/02-y.md", "日本語")
-    _plain(project, "d/02-y.md", "中文")
-    res, out = _check_json(project)
-    assert res.exit_code == 1
-    msgs = " ".join(out["lessons/a/01-x.md"])
-    assert "lessons/b/01-x.md" in msgs and "01-x.md" in msgs
-    assert any("lessons/c/02-y.md" in m for m in out["lessons/d/02-y.md"])
-
-
-def test_render_and_feed_refuse_collisions(project):
-    _plain(project, "a/01-x.md", "Foo Bar")
-    _plain(project, "b/01-x.md", "foo-bar")
-    res = runner.invoke(app, ["render"])
-    assert res.exit_code == 1 and "lessons/a/01-x.md" in res.output + (res.stderr or "")
-    with pytest.raises(feed_mod.FeedError, match="collide"):
-        _build(project)
-
-
-def test_same_site_file_name_is_a_collision(project):
-    _plain(project, "s/01 Intro.md", "S")
-    _plain(project, "s/01-intro.md", "S")
-    _, out = _check_json(project)
-    assert any("feed file name" in m and "01-intro.md" in m for m in out["lessons/s/01 Intro.md"])
-    with pytest.raises(feed_mod.FeedError, match="feed file name"):
-        _build(project)
 
 
 def test_check_rejects_bad_episodes(project):
@@ -539,12 +485,12 @@ def test_pubdates_survive_deleting_site_and_feed_preview_records_none(project):
     dest = _local_remote(project)
     _lesson(project, "01-find", "A", 1, b"a")
     _publish(project)
-    first = _items(project)["elasticsearch/01-find"].findtext("pubDate")
+    first = _items(project)["elasticsearch-01-find"].findtext("pubDate")
     shutil.rmtree(project / "site")
     _lesson(project, "02-score", "B", 2, b"b")
     out = _publish(project, now=T0 + timedelta(days=9))
     items = _items(project)
-    assert items["elasticsearch/01-find"].findtext("pubDate") == first and out["new_episodes"] == 1
+    assert items["elasticsearch-01-find"].findtext("pubDate") == first and out["new_episodes"] == 1
 
     # a preview build never records dates: the cache and the bucket manifest stay as published
     _lesson(project, "03-new", "C", 3, b"c")
@@ -553,7 +499,7 @@ def test_pubdates_survive_deleting_site_and_feed_preview_records_none(project):
     _build(project, now=T0 + timedelta(days=20))
     assert (project / "site" / ".published.json").read_text() == cached
     assert (dest / ".published.json").read_text() == remote
-    assert "elasticsearch/03-new" not in cached
+    assert "elasticsearch-03-new" not in cached
 
 
 @needs_rclone
@@ -651,7 +597,7 @@ def test_stray_site_files_are_never_uploaded(project):
     _build(project)
     (project / "site" / ".DS_Store").write_text("x")
     (project / "site" / "cover.tmp").write_text("x")
-    (project / "site" / "episodes" / "elasticsearch" / "junk.txt").write_text("x")
+    (project / "site" / "episodes" / "junk.txt").write_text("x")
     _publish(project)
     files = _remote_files(dest)
     assert all(f in ("feed.xml", ".published.json") or f.startswith(("cover-", "episodes/")) for f in files)
@@ -661,7 +607,7 @@ def test_stray_site_files_are_never_uploaded(project):
 def test_truncated_site_copy_is_replaced_and_feed_uses_copied_bytes(project, monkeypatch):
     lesson = _lesson(project, "01-find", "A", 1, b"audio-bytes-original")
     _build(project)
-    item = _items(project)["elasticsearch/01-find"].find("enclosure")
+    item = _items(project)["elasticsearch-01-find"].find("enclosure")
     mp3 = project / "site" / item.get("url").removeprefix(PREFIX)
     mp3.write_bytes(b"audio")  # truncated copy under the right name
     _build(project)
@@ -677,7 +623,7 @@ def test_truncated_site_copy_is_replaced_and_feed_uses_copied_bytes(project, mon
 
     monkeypatch.setattr(feed_mod, "collect_episodes", racy)
     _build(project)
-    enc = _items(project)["elasticsearch/01-find"].find("enclosure")
+    enc = _items(project)["elasticsearch-01-find"].find("enclosure")
     copied = project / "site" / enc.get("url").removeprefix(PREFIX)
     assert copied.read_bytes() == b"a completely new render"
     assert int(enc.get("length")) == copied.stat().st_size
@@ -725,21 +671,21 @@ def test_dry_run_reports_new_changed_removed_offline(project):
     drop_audio(b)
     _lesson(project, "03-new", "C", 3, b"c")
     out = json.loads(runner.invoke(app, ["publish", "--dry-run", "--json"]).stdout)
-    assert [e["guid"] for e in out["changed"]] == ["elasticsearch/01-find"]
-    assert [e["guid"] for e in out["new"]] == ["elasticsearch/03-new"]
-    assert out["removed"] == [{"guid": "elasticsearch/02-score"}]
+    assert [e["guid"] for e in out["changed"]] == ["elasticsearch-01-find"]
+    assert [e["guid"] for e in out["new"]] == ["elasticsearch-03-new"]
+    assert out["removed"] == [{"guid": "elasticsearch-02-score"}]
 
 
 def test_legacy_local_state_seeds_first_publish_only(project, monkeypatch):
     _lesson(project, "01-find", "A", 1, b"a")
     (project / "site").mkdir()
     (project / "site" / ".published.json").write_text(
-        json.dumps({"elasticsearch/01-find": {"pub_date": "2020-05-05T05:05:05+00:00"}}))
+        json.dumps({"elasticsearch-01-find": {"pub_date": "2020-05-05T05:05:05+00:00"}}))
     fake = FakeRclone()
     monkeypatch.setattr(feed_mod.subprocess, "run", fake)
     monkeypatch.setattr(feed_mod.shutil, "which", lambda n: "/usr/bin/" + n)
     assert runner.invoke(app, ["publish"]).exit_code == 0
-    assert "2020" in _items(project)["elasticsearch/01-find"].findtext("pubDate")
+    assert "2020" in _items(project)["elasticsearch-01-find"].findtext("pubDate")
 
 
 @needs_rclone
@@ -747,11 +693,11 @@ def test_missing_manifest_with_live_feed_keeps_dates(project):
     dest = _local_remote(project)
     _lesson(project, "01-find", "A", 1, b"a")
     _publish(project)
-    first = _items(project)["elasticsearch/01-find"].findtext("pubDate")
+    first = _items(project)["elasticsearch-01-find"].findtext("pubDate")
     (dest / ".published.json").unlink()
     shutil.rmtree(project / "site")
     out = _publish(project, now=T0 + timedelta(days=30))
-    assert _items(project)["elasticsearch/01-find"].findtext("pubDate") == first
+    assert _items(project)["elasticsearch-01-find"].findtext("pubDate") == first
     assert out["new_episodes"] == 0 and out["pruned"] == []
 
 

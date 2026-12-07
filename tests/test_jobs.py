@@ -22,7 +22,7 @@ FAKE = str(Path(__file__).parent / "fake_podcast.py")
 
 def _lesson(project, name="01-a"):
     path = project / "lessons" / "s" / f"{name}.md"
-    path.write_text(LESSON)
+    path.write_text(LESSON.replace("id: s-01-a", f"id: s-{name}"))
     path.with_name(f"{name}.script.md").write_text(SCRIPT)
     return path
 

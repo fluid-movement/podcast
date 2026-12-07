@@ -19,7 +19,7 @@ from podcasts.cli import app
 runner = CliRunner(mix_stderr=False) if "mix_stderr" in CliRunner.__init__.__code__.co_varnames else CliRunner()
 
 NOTES_BODY = "\n# Title\n\nSome notes with trailing spaces  \n\n- a list\n"
-LESSON = f'---\ntitle: "T"\nseries: S\nlength: 5min\ntts:\n  seed: 11\n---{NOTES_BODY}'
+LESSON = f'---\nid: s-01-a\ntitle: "T"\nseries: S\nlength: 5min\ntts:\n  seed: 11\n---{NOTES_BODY}'
 SCRIPT = "## One\n\nFirst chunk of speech.\n\n[pause 1s]\n\nSecond chunk of speech.\n\n## Two\n\nThird chunk.\n"
 
 
@@ -161,7 +161,7 @@ def test_render_progress_events(project, monkeypatch):
     assert [c["index"] for c in chunks] == [1, 2, 3] and all(c["total"] == 3 for c in chunks)
     assert not any(c["cached"] for c in chunks) and chunks[0]["seconds_audio"] > 0
     assert kinds[-2:] == ["encoding", "lesson_done"]
-    assert re.fullmatch(r"episodes/s__01-a\.[0-9a-f]{12}\.mp3", ev[-1]["audio"])
+    assert re.fullmatch(r"episodes/s-01-a\.[0-9a-f]{12}\.mp3", ev[-1]["audio"])
 
     # second run with --force re-assembles from the chunk cache
     res = runner.invoke(app, ["render", str(lesson), "--progress-json", "--force"])

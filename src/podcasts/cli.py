@@ -19,8 +19,8 @@ import typer
 os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
 
 from .project import (
-    FormatError, Lesson, check_lesson, collision_error, config_report, episode_warnings, find_lessons,
-    find_root, lesson_collisions, lesson_status, load_config, set_values,
+    FormatError, Lesson, check_lesson, config_report, duplicate_ids, episode_warnings, find_lessons,
+    find_root, id_error, lesson_status, load_config, model_warning, set_values, writer_notice,
 )
 
 app = typer.Typer(no_args_is_help=True, add_completion=False,
@@ -43,7 +43,7 @@ def _load(paths: list[Path] | None) -> list[Lesson]:
 
 
 def _project_lessons(lessons: list[Lesson]) -> list[Lesson]:
-    """Every lesson of the project (collisions can involve lessons outside the paths asked for)."""
+    """Every lesson of the project (duplicate ids can involve lessons outside the paths asked for)."""
     if not lessons:
         return lessons
     root = lessons[0].root
@@ -90,7 +90,8 @@ def _stay_awake(name: str) -> None:
 @_clean_errors
 def status(paths: Paths = None, as_json: Annotated[bool, typer.Option("--json")] = False):
     """Show each lesson's state: needs-script, script-outdated, needs-audio, audio-outdated or done."""
-    rows = [lesson_status(lesson) for lesson in _load(paths)]
+    lessons = _load(paths)
+    rows = [lesson_status(lesson) for lesson in lessons]
     if as_json:
         print(json.dumps(rows, indent=2))
         return
@@ -99,7 +100,7 @@ def status(paths: Paths = None, as_json: Annotated[bool, typer.Option("--json")]
     colors = {"done": "green", "needs-audio": "yellow", "needs-script": "yellow"}
     for r in rows:
         typer.secho(f"{r['state']:<16}", fg=colors.get(r["state"], "red"), nl=False)
-        print(f" {r['notes']}  — {r['title']}", end="")
+        print(f" {r['notes']}  — {r['title']}{'  (hand-edited script)' if r['hand_edited'] else ''}", end="")
         if r["state"] != "done" and r["chunks_to_synthesize"] is not None:
             todo = r["chunks_to_synthesize"]
             print(f"  [{'re-encode only' if todo == 0 else f'{todo} chunks to synthesize'}]")
@@ -107,6 +108,9 @@ def status(paths: Paths = None, as_json: Annotated[bool, typer.Option("--json")]
             print()
         for p in r["problems"]:
             typer.secho(f"{'':17}! {p}", fg="red")
+    notice = writer_notice(lessons)
+    if notice and not as_json:
+        typer.secho(f"note: {notice} (podcast script --force rewrites)", fg="yellow")
 
 
 @app.command()
@@ -114,10 +118,12 @@ def status(paths: Paths = None, as_json: Annotated[bool, typer.Option("--json")]
 def check(paths: Paths = None, as_json: Annotated[bool, typer.Option("--json")] = False):
     """Validate lesson frontmatter, scripts and voices. Exits 1 if anything is wrong."""
     lessons = _load(paths)
-    collisions = lesson_collisions(_project_lessons(lessons))
-    results = {str(lesson.notes.relative_to(lesson.root)): check_lesson(lesson) + collisions.get(lesson.notes, [])
+    duplicates = duplicate_ids(_project_lessons(lessons))
+    results = {str(lesson.notes.relative_to(lesson.root)): check_lesson(lesson) + duplicates.get(lesson.notes, [])
                for lesson in lessons}
     warnings = episode_warnings(_project_lessons(lessons))
+    if lessons:
+        warnings += [w for w in (model_warning(lessons[0].config), writer_notice(lessons)) if w]
     if as_json:
         print(json.dumps(results | ({"_warnings": warnings} if warnings else {}), indent=2))
     else:
@@ -136,18 +142,25 @@ def check(paths: Paths = None, as_json: Annotated[bool, typer.Option("--json")] 
 
 @app.command()
 @_clean_errors
-def script(paths: Paths = None, force: Annotated[bool, typer.Option(help="Overwrite existing scripts")] = False):
-    """Write the spoken script (<name>.script.md) for each lesson with Claude."""
-    from .scriptgen import generate_script
+def script(paths: Paths = None,
+           force: Annotated[bool, typer.Option(
+               help="Rewrite even if up to date or edited by hand (the old file is kept as .script.md.prev)")] = False):
+    """Write the spoken script (<name>.script.md) for each lesson that has none or whose inputs changed."""
+    from .project import script_state
+    from .scriptgen import HandEdited, generate_script
 
-    for lesson in _load(paths):
-        if lesson.script_path.exists() and not force:
-            print(f"skip {lesson.script_path.name} (exists; --force to rewrite)")
+    lessons = _load(paths)
+    clash = id_error(lessons, _project_lessons(lessons))
+    if clash:
+        _fail(clash, False)
+    for lesson in lessons:
+        if lesson.script_path.exists() and not force and not script_state(lesson)[0]:
+            print(f"skip {lesson.script_path.name} (up to date; --force to rewrite)")
             continue
         try:
-            generate_script(lesson, log=lambda m: print(f"[{lesson.slug}] {m}"))
+            generate_script(lesson, log=lambda m: print(f"[{lesson.slug}] {m}"), force=force)
             print(f"wrote {lesson.script_path.relative_to(lesson.root)}")
-        except RuntimeError as e:
+        except (RuntimeError, HandEdited) as e:
             typer.secho(f"[{lesson.slug}] {e}", fg="red", err=True)
             raise typer.Exit(1)
 
@@ -230,7 +243,7 @@ def render(paths: Paths = None,
                "--progress-json", help="Print progress as JSON lines on stdout (logs go to stderr)")] = False):
     """Write missing scripts, render audio and assemble the MP3 for each lesson that isn't done."""
     lessons = _load(paths)
-    clash = collision_error(_project_lessons(lessons))
+    clash = id_error(lessons, _project_lessons(lessons))
     if clash:
         typer.secho(f"error: {clash}", fg="red", err=True)
         raise typer.Exit(1)

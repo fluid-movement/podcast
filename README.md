@@ -29,7 +29,8 @@ Models (several GB) download from Hugging Face on first use.
 podcast status                          # every lesson and what it needs
 podcast check lessons/elasticsearch     # validate frontmatter, scripts, voices
 podcast render lessons/elasticsearch    # write missing scripts, render, skip what's done
-podcast script <file> --force           # rewrite a script after changing the notes
+podcast script <file>                   # write missing scripts and those whose notes changed
+podcast script <file> --force           # rewrite a script anyway (hand edits kept as .prev)
 podcast voice add <name> <clip.wav>     # save a reference voice (cut at a sentence end)
 just tui                                # terminal UI over all of the above
 ```
@@ -100,13 +101,14 @@ previous manifest listed that the new one does not (superseded MP3s, old covers,
 deleted from the bucket. Files publish never uploaded are never deleted. Only the MP3s the feed uses,
 the cover, `feed.xml` and the manifest are uploaded; stray files in `site/` are ignored. A second
 `feed` or `publish` while one runs fails with "publish already running".
-Renaming a lesson file or changing its series changes the GUID, so the feed treats it as a new
-episode (the old one is pruned at the next publish once its notes are gone).
+A lesson's `id` is its feed GUID, so renaming its notes or moving them to another series keeps the
+episode; deleting the notes removes it at the next publish.
 
 ## Lesson notes
 
 ```markdown
 ---
+id: elasticsearch-02-mappings          # required, unique, never changes: feed GUID and MP3 name
 title: "Mappings and analyzers"        # required
 series: Elasticsearch                  # defaults to the folder name
 episode: 2
@@ -122,6 +124,19 @@ pronounce:                             # spoken forms, on top of pronunciations.
 ```
 
 Any setting in `podcast.yaml` (voice, tts, check, audio, script) can be overridden per lesson.
+
+The `id` is a readable slug (lowercase letters, digits, hyphens). `check`, `script` and `render` refuse
+a lesson without one and print the exact `id:` line to paste; the CLI never writes your notes. The id
+survives renames, series moves and editor saves, and names the MP3 (`episodes/<id>.<plan12>.mp3`).
+`podcast check` reports duplicate ids, naming both notes files.
+
+The script (`<name>.script.md`) carries app-owned frontmatter `id`, `inputs`, `body_sha` and `writer`;
+it is paired with its notes by `id`, so moving notes keeps its script. A script is outdated only when
+what Claude is given changes: the notes body, the lesson's `prompt`, `audience` or `length` (not the
+title, series or episode number). Changing the prompt file or model does not outdate scripts: `status`
+and `check` show one notice with the count. Pin `script.model` in `podcast.yaml` (`check` warns when it
+is unset). Rewriting a script you edited by hand refuses without `--force`, and with `--force` the old
+file is kept as `<name>.script.md.prev`; `status` marks such scripts "hand-edited". `status` writes nothing.
 
 ## Layout
 

@@ -15,7 +15,7 @@ from podcasts.project import FormatError, load_config
 
 runner = CliRunner(mix_stderr=False) if "mix_stderr" in CliRunner.__init__.__code__.co_varnames else CliRunner()
 
-LESSON = '---\ntitle: "T"\nseries: S\n---\n\nSome notes.\n'
+LESSON = '---\nid: s-01-a\ntitle: "T"\nseries: S\n---\n\nSome notes.\n'
 REPO = Path(__file__).parents[1]
 
 JSON_COMMANDS = {

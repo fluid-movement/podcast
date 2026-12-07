@@ -133,7 +133,7 @@ class PublishMachine(RuleBasedStateMachine):
         notes = self._path(slug)
         notes.parent.mkdir(parents=True, exist_ok=True)
         desc = f"description: {json.dumps(m['desc'])}\n" if m["desc"] else ""
-        notes.write_text(f'---\ntitle: "Lesson {slug}"\nseries: {m["series"]}\nepisode: {m["episode"]}\n{desc}---\n\n'
+        notes.write_text(f'---\nid: {self.lessons[slug]["series"].lower()}-{slug}\ntitle: "Lesson {slug}"\nseries: {m["series"]}\nepisode: {m["episode"]}\n{desc}---\n\n'
                          f'Notes {m["body"]} & <more>.\n')
         notes.with_name(f"{slug}.script.md").write_text(f"## Part\n\nSpeech {m['script']}.\n")
         return Lesson.load(notes)
@@ -145,7 +145,7 @@ class PublishMachine(RuleBasedStateMachine):
         self.lessons[slug]["rid"] = self.render_ids
 
     def _guid(self, slug: str) -> str:
-        return f"{self.lessons[slug]['series'].lower()}/{slug}"
+        return f"{self.lessons[slug]['series'].lower()}-{slug}"
 
     def _current(self) -> dict[str, int]:
         return {self._guid(s): m["rid"] for s, m in self.lessons.items() if m["rid"] is not None}
