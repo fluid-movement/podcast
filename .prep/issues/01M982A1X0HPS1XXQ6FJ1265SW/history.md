@@ -1,0 +1,1 @@
+- 2026-12-07T13:27:48Z claude-code: All 6 children done. Migration run on the real lessons at the user's direction (dry run clean, then --apply): both elasticsearch lessons matched, 100 chunks copied; podcast status shows both done with nothing to synthesize. Old build/ and episodes/elasticsearch/ deleted per the ephemeral-data decision.
