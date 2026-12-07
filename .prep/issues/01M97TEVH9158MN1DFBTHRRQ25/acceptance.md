@@ -1,0 +1,6 @@
+- [ ] The lesson view shows the count of unpublished new/changed/removed episodes with a 'p publish' hint, refreshed after renders, publish and u
+- [ ] Pressing p during a running publish starts nothing and says a publish is running (test)
+- [ ] A multi-line publish error shows its first line in the status line without breaking the layout, and the full text can be viewed (test)
+- [ ] Publishing 0 episodes shows a warning; after publish lesson statuses refresh
+- [ ] Publish has a timeout; a timeout shows as an error (test with a fake slow command)
+- [ ] cd tui && go test ./... && go vet ./... pass

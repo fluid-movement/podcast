@@ -1,0 +1,8 @@
+- [ ] An audio-outdated or script-outdated lesson with an MP3 stays in the feed with its current MP3 and unchanged GUID; a global audio setting change does not shrink the feed (test)
+- [ ] A lesson without an MP3 is not in the feed; deleting a lesson's notes removes its episode
+- [ ] Enclosure URLs percent-encode each path segment; a lesson file named with spaces, ?, #, & and non-ASCII yields a URL that resolves to the uploaded object (test against a local rclone destination)
+- [ ] feed.xml stays well-formed with control characters in title or description (test parses it)
+- [ ] feed.xml has atom:link rel=self with the feed URL
+- [ ] An unreadable MP3 makes feed/publish fail with a message naming the lesson, no traceback
+- [ ] podcast feed --json lists each episode with its lesson state
+- [ ] uv run pytest passes

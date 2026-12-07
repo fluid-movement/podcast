@@ -1,0 +1,7 @@
+- [ ] .env is gitignored and .env.example (committed) lists R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY
+- [ ] With keys in .env and publish.remote set to a bucket name, podcast publish runs rclone with an R2 S3 remote built from them, without reading or writing any global rclone config (test inspects the subprocess env/args with a stub)
+- [ ] Environment variables already set override .env values
+- [ ] Missing keys: podcast check and podcast publish name the missing keys and point at the README; secret values never appear in output, errors, --json or logs (test)
+- [ ] Local-path and explicit name:bucket remotes still work (existing local rclone test passes)
+- [ ] README publish setup uses .env instead of rclone config
+- [ ] uv run pytest passes
