@@ -85,3 +85,12 @@
 * [Id and script content](/decisions/01M989BV1BD1QAAR3NP2XTCT3F.md) - The id is the notes' existing `id`, else `suggested_id` (series-slug + file-slug).
 * [Unmatched MP3 is copied to episodes/<id>.000000000000.mp3](/decisions/01M989BV1BHYNGSN449Z93NGMM.md) - Conflict with the brief's "leave it".
 * [Generated data is ephemeral during build-out; no backups](/decisions/01M98ACJ1X375ST4K4EFWSDRCB.md) - No backups needed; temporary artifacts may be deleted after verification
+* [First publish puts an empty feed live before any audio](/decisions/01M98AV40BAVM4QM0WTX88DEY4.md) - Read literally, step 2 makes an interrupted first publish unrepairable.
+* [Items and durations](/decisions/01M98AV40C1RNJN2FE089NZJAH.md) - Items for lessons with an MP3 are regenerated from the lesson (title, description, episode number).
+* [Per-object rclone commands](/decisions/01M98AV40CFTNRFX9FW9RGDJ5J.md) - `lsjson -R --files-only`, `cat feed.xml`, `copyto <src> <dest>` per object and `deletefile` per key.
+* [Dry run](/decisions/01M98AV40CR1KV1J8EZWXSAAMR.md) - `publish --dry-run --json` returns `{published, new[{guid,title}], changed[{guid,title,fields}], removed[{guid,title}], feed[...]}`.
+* [Retired element](/decisions/01M98AV40CTX4R5T00Y10PE5GZ.md) - `<pub:retired key="..." at="ISO-UTC"/>` in the channel, namespace `https://podcasts.invalid/ns/publish/1`.
+* [Lock](/decisions/01M98AV40D01P2ST2HBS77FY9J.md) - flock on `~/.cache/podcast/publish-<sha12 of resolved bucket+prefix>.lock`.
+* [Checks](/decisions/01M98AV40DPF8KF0HHGEZET2KZ.md) - Publish refuses on any `check_lesson` problem of any lesson (this includes the publish block and R2 keys), on duplicate or missing ids, and on a failing lsjson.
+* [Stateful suite](/decisions/01M98AV40E30V0613AGT027R5Q.md) - Actions: add lesson (rendered or not), rename (title and notes file), delete lesson, re-render, edit script and description, delete episodes/, advance the clock, plain publish (answers a "gone" refusal with `--remove`), publish failing at each of 7 rclone steps then retry, new episode then failure, delete remote feed (refusal, then restore), publish with no lessons (first action of many sequences).
+* [TUI](/decisions/01M98AV40EA0JBXSV69JAXAZGE.md) - `Runner.Publish(remove bool)` passes `--remove`.

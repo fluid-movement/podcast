@@ -24,3 +24,6 @@
 * [Pyc staleness when mutating](/findings/01M989BV1C09CD3QQ9XSVNP30H.md) - When mutating a same-size copy of the script within the same second, `scripts/__pycache__` held a stale pyc.
 * [Unmatched scripts are not marked stale](/findings/01M989BV1CQ1CG8794CYWACGDM.md) - An unmatched script (legacy notes hash differs from the notes) is left unchanged.
 * [Hand-edited scripts](/findings/01M989BV1DMGPDQN600JXB5A3X.md) - A hand-edited script whose notes hash still matches gets `body_sha` of its current body.
+* [Mutation evidence (each applied to the guarded code, tests run, then reverted)](/findings/01M98AV40E4QRT4T554YE3ZDXT.md) - - Date existing GUIDs from now: 4 example tests and the stateful suite fail.
+* [Not mutation-checked](/findings/01M98AV40F5SK9PR8WDVYQPEGJ.md) - The older example tests carried over unchanged (check/identity/status/slug, `test_clean_errors`, the `.env` and secret-redaction tests) were not re-mutated.
+* [rclone behaviour (v1.76 on a local folder)](/findings/01M98AV40F6CK6RCXTYKMCHTE5.md) - - `lsjson` of a missing directory exits 3.
