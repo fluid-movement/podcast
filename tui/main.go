@@ -26,6 +26,7 @@ const (
 	modeVoices
 	modeJob
 	modeJobs
+	modeText // full text of the last long message (e.g. a publish error)
 )
 
 var (
@@ -80,6 +81,10 @@ type (
 		res *PublishResult
 		err error
 	}
+	unpubMsg struct {
+		u   *Unpublished
+		err error
+	}
 	exitedMsg struct {
 		pid  int
 		err  error
@@ -95,6 +100,12 @@ type model struct {
 	height int
 	flash  string // one-line status message
 	flashE bool
+	flashW bool   // the flash is a warning
+	detail string // full text behind a shortened flash, shown with e
+
+	publishing bool
+	unpub      *Unpublished
+	unpubErr   string
 
 	lessons []Lesson
 	cursor  int // index into lessons
@@ -133,7 +144,11 @@ func newModel(run *Runner) model {
 	}
 }
 
-func (m model) Init() tea.Cmd { return tea.Batch(m.loadStatus(), m.loadJobs()) }
+func (m model) Init() tea.Cmd { return tea.Batch(m.loadStatus(), m.loadJobs(), m.loadUnpub()) }
+
+func (m model) loadUnpub() tea.Cmd {
+	return func() tea.Msg { u, err := m.run.Unpublished(); return unpubMsg{u, err} }
+}
 
 // --- commands (each shells out to the podcast CLI) ---
 
@@ -218,7 +233,20 @@ func (m model) startPublish() tea.Cmd {
 	return func() tea.Msg { r, err := m.run.Publish(); return publishMsg{r, err} }
 }
 
-func (m *model) say(s string, isErr bool) { m.flash, m.flashE = s, isErr }
+func (m *model) say(s string, isErr bool) {
+	m.flash, m.flashE, m.flashW, m.detail = s, isErr, false, ""
+}
+
+// sayLong shows the first line of a multi-line message and keeps the whole text for the e key.
+func (m *model) sayLong(prefix, full string, isErr bool) {
+	full = strings.TrimSpace(full)
+	first, _, multi := strings.Cut(full, "\n")
+	m.say(prefix+strings.TrimSpace(first), isErr)
+	if multi {
+		m.detail = prefix + full
+		m.flash += "  (e: details)"
+	}
+}
 
 // --- update ---
 
@@ -235,10 +263,22 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.cursor = min(m.cursor, max(len(m.lessons)-1, 0))
 		}
 	case publishMsg:
+		m.publishing = false
 		if msg.err != nil {
-			m.say("publish failed: "+msg.err.Error(), true)
+			m.sayLong("publish failed: ", msg.err.Error(), true)
+		} else if msg.res.Episodes == 0 {
+			m.say(fmt.Sprintf("warning: published 0 episodes to %s (no rendered lessons?)  feed: %s", msg.res.Remote, msg.res.FeedURL), false)
+			m.flashW = true
 		} else {
 			m.say(fmt.Sprintf("published %d episodes to %s  feed: %s", msg.res.Episodes, msg.res.Remote, msg.res.FeedURL), false)
+		}
+		return m, tea.Batch(m.loadStatus(), m.loadUnpub())
+	case unpubMsg:
+		if msg.err != nil {
+			m.unpub = nil
+			m.unpubErr = strings.TrimSpace(strings.SplitN(msg.err.Error(), "\n", 2)[0])
+		} else {
+			m.unpub, m.unpubErr = msg.u, ""
 		}
 	case jobsMsg:
 		// poll again a second after this reply, so slow calls never pile up
@@ -258,7 +298,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.matchPending()
 		m.jCursor = min(m.jCursor, max(len(m.jobs)-1, 0))
 		if finished {
-			return m, tea.Batch(next, m.loadStatus())
+			return m, tea.Batch(next, m.loadStatus(), m.loadUnpub())
 		}
 		return m, next
 	case tickMsg:
@@ -320,7 +360,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			} else {
 				m.say("script written", false)
 			}
-			return m, m.loadStatus()
+			return m, tea.Batch(m.loadStatus(), m.loadUnpub())
 		}
 		if msg.jerr == nil {
 			m.jobs = msg.jobs
@@ -336,7 +376,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.mode = modeList
 			m.say(why, true)
 		}
-		return m, m.loadStatus()
+		return m, tea.Batch(m.loadStatus(), m.loadUnpub())
 	case tea.KeyMsg:
 		return m.onKey(msg)
 	}
@@ -407,6 +447,11 @@ func (m model) onKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.detailKey(s)
 	case modeVoices:
 		return m.voicesKey(s)
+	case modeText:
+		if s == "esc" || s == "q" || s == "e" {
+			m.mode = modeList
+		}
+		return m, nil
 	case modeJobs:
 		return m.jobsKey(s)
 	default:
@@ -424,7 +469,11 @@ func (m model) listKey(s string) (tea.Model, tea.Cmd) {
 	case "down", "j":
 		m.cursor = min(m.cursor+1, max(len(m.lessons)-1, 0))
 	case "u":
-		return m, m.loadStatus()
+		return m, tea.Batch(m.loadStatus(), m.loadUnpub())
+	case "e":
+		if m.detail != "" {
+			m.mode = modeText
+		}
 	case "v":
 		m.mode = modeVoices
 		return m, m.loadVoices()
@@ -450,6 +499,11 @@ func (m model) listKey(s string) (tea.Model, tea.Cmd) {
 	case "R":
 		return m, m.startRender("render all pending lessons", "")
 	case "p":
+		if m.publishing {
+			m.say("a publish is already running", false)
+			return m, nil
+		}
+		m.publishing = true
 		m.say("publishing ...", false)
 		return m, m.startPublish()
 	case "g", "G":
@@ -602,6 +656,8 @@ func (m model) View() string {
 		b.WriteString(m.voicesView())
 	case modeJobs:
 		b.WriteString(m.jobsView())
+	case modeText:
+		b.WriteString(m.textView())
 	default:
 		b.WriteString(m.jobView())
 	}
@@ -609,6 +665,8 @@ func (m model) View() string {
 		st := dimSt
 		if m.flashE {
 			st = errSt
+		} else if m.flashW {
+			st = warnSt
 		}
 		b.WriteString("\n" + st.Render(m.flash))
 	}
@@ -708,8 +766,38 @@ func (m model) listView() string {
 			body = append(body, "  "+errSt.Render(clip(p, m.width-2)))
 		}
 	}
-	return m.screen(titleSt.Render("Lessons"), body, cursorLine,
-		m.footer("j/k move  enter details  r render  R render all pending  a attach  J jobs  g script  G script --force  p publish feed  v voices  u refresh  q quit"))
+	header := titleSt.Render("Lessons")
+	if m.unpub != nil {
+		header += "  " + m.unpubSummary()
+	} else if m.unpubErr != "" {
+		header += "  " + errSt.Render(clip("unpublished changes unknown: "+m.unpubErr, max(m.width-10, 10)))
+	}
+	pub := "p publish feed"
+	if m.publishing {
+		pub = "publishing ..."
+	}
+	return m.screen(header, body, cursorLine,
+		m.footer("j/k move  enter details  r render  R render all pending  a attach  J jobs  g script  G script --force  "+pub+"  v voices  u refresh  q quit"))
+}
+
+// unpubSummary is the header note on feed changes not yet published.
+func (m model) unpubSummary() string {
+	u := m.unpub
+	if u.Count() == 0 {
+		return dimSt.Render("feed up to date")
+	}
+	return warnSt.Render(fmt.Sprintf("%d unpublished (%d new, %d changed, %d removed)  p publish",
+		u.Count(), len(u.New), len(u.Changed), len(u.Removed)))
+}
+
+// textView shows the full text of the last long message, wrapped to the window.
+func (m model) textView() string {
+	w := m.width
+	if w <= 0 {
+		w = 80
+	}
+	body := strings.Split(lipgloss.NewStyle().Width(w).Render(m.detail), "\n")
+	return m.screen(titleSt.Render("Details"), body, 0, m.footer("esc back"))
 }
 
 func orDash(s string) string {

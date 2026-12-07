@@ -13,7 +13,10 @@ const fakePodcast = `#!/bin/sh
 case "$1" in
 status) echo '[{"notes":"lessons/s/01-a.md","script":null,"audio":null,"title":"A","series":"S","state":"needs-script","problems":["x"]}]' ;;
 publish)
+  if [ -n "$FAKE_PUBLISH_SLEEP" ]; then sleep $FAKE_PUBLISH_SLEEP; fi
+  if [ "$2" = "--dry-run" ]; then echo '{"published":true,"new":[{"guid":"a","title":"A"}],"changed":[{"guid":"b","title":"B"}],"removed":[]}'; exit 0; fi
   if [ -n "$FAKE_PUBLISH_FAIL" ]; then echo "error: rclone is not installed" >&2; exit 1; fi
+  if [ -n "$FAKE_PUBLISH_MULTI" ]; then echo '{"error": "rclone failed\\nline two\\nline three"}'; exit 1; fi
   echo '{"episodes":3,"remote":"r2:lessons","feed_url":"https://x/feed.xml","published":true}' ;;
 render)
   echo '{"event":"lesson_start","lesson":"01-a","total_chunks":2}'

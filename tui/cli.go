@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // Lesson is one entry of `podcast status --json`.
@@ -49,7 +50,12 @@ type Voice struct {
 type Runner struct {
 	Argv []string // command prefix, e.g. ["podcast"] or ["uv","run","podcast"]
 	Root string
+	// PublishTimeout bounds `podcast publish` so a stuck rclone cannot hang the TUI (0: default).
+	PublishTimeout time.Duration
 }
+
+// DefaultPublishTimeout is generous: uploading many large MP3s takes a while.
+const DefaultPublishTimeout = 30 * time.Minute
 
 // findRoot returns the nearest parent folder (including start) holding podcast.yaml.
 func findRoot(start string) (string, error) {
@@ -94,14 +100,28 @@ func (r *Runner) command(ctx context.Context, args ...string) *exec.Cmd {
 
 // output runs a command and returns stdout; on failure the error carries stderr.
 func (r *Runner) output(args ...string) ([]byte, error) {
-	cmd := r.command(context.Background(), args...)
+	return r.outputCtx(context.Background(), args...)
+}
+
+func (r *Runner) outputCtx(ctx context.Context, args ...string) ([]byte, error) {
+	cmd := r.command(ctx, args...)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			return out, fmt.Errorf("timed out (the command was stopped)")
+		}
 		msg := strings.TrimSpace(stderr.String())
 		if msg == "" {
 			msg = strings.TrimSpace(string(out))
+		}
+		// with --json the CLI reports errors as {"error": "..."} on stdout
+		var e struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal([]byte(msg), &e) == nil && e.Error != "" {
+			msg = strings.TrimSpace(e.Error)
 		}
 		return out, fmt.Errorf("%s: %w", msg, err)
 	}
@@ -144,12 +164,48 @@ type PublishResult struct {
 
 // Publish runs `podcast publish --json`: the CLI builds the feed and uploads it; the error holds its message.
 func (r *Runner) Publish() (*PublishResult, error) {
-	out, err := r.output("publish", "--json")
+	timeout := r.PublishTimeout
+	if timeout <= 0 {
+		timeout = DefaultPublishTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	out, err := r.outputCtx(ctx, "publish", "--json")
 	if err != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			return nil, fmt.Errorf("publish timed out after %s", timeout)
+		}
 		return nil, err
 	}
 	var p PublishResult
 	return &p, json.Unmarshal(out, &p)
+}
+
+// Unpublished is the output of `podcast publish --dry-run --json` (offline).
+type Unpublished struct {
+	Published bool          `json:"published"`
+	New       []FeedEpisode `json:"new"`
+	Changed   []FeedEpisode `json:"changed"`
+	Removed   []FeedEpisode `json:"removed"`
+}
+
+// FeedEpisode identifies an episode in the unpublished-changes lists.
+type FeedEpisode struct {
+	GUID  string `json:"guid"`
+	Title string `json:"title"`
+}
+
+// Count is the number of unpublished changes.
+func (u *Unpublished) Count() int { return len(u.New) + len(u.Changed) + len(u.Removed) }
+
+// Unpublished asks the CLI which feed changes are not published yet; the TUI never computes this.
+func (r *Runner) Unpublished() (*Unpublished, error) {
+	out, err := r.output("publish", "--dry-run", "--json")
+	if err != nil {
+		return nil, err
+	}
+	var u Unpublished
+	return &u, json.Unmarshal(out, &u)
 }
 
 // Set runs `podcast set` (project=true edits podcast.yaml). The error text holds check problems.
