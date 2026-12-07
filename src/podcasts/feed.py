@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import textwrap
@@ -29,6 +30,8 @@ DEFAULTS = {
 LANGUAGE_CODES = {"english": "en", "german": "de", "french": "fr", "spanish": "es", "italian": "it",
                   "portuguese": "pt", "dutch": "nl", "japanese": "ja", "chinese": "zh", "korean": "ko"}
 PUBLISH_TEXT_KEYS = ("remote", "base_url", "title", "description", "author", "cover")
+R2_KEYS = ("R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY")  # in .env at the repo root
+R2_REMOTE = "podcastr2"  # rclone remote defined through RCLONE_CONFIG_* for the upload subprocess only
 
 
 class FeedError(Exception):
@@ -81,6 +84,54 @@ def check_publish(config: dict, root: Path | None = None) -> list[str]:
 def _pub(config: dict) -> dict:
     pub = config.get("publish")
     return pub if isinstance(pub, dict) else {}
+
+
+def read_env_file(path: Path) -> dict[str, str]:
+    """KEY=VALUE lines from a .env file; blank lines, comments and matching quotes are handled."""
+    values: dict[str, str] = {}
+    if not path.is_file():
+        return values
+    for raw in path.read_text().splitlines():
+        line = raw.strip()
+        if line.startswith("export "):
+            line = line[len("export "):].lstrip()
+        if not line or line.startswith("#"):
+            continue
+        key, sep, value = line.partition("=")
+        if not sep:
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        values[key.strip()] = value
+    return values
+
+
+def r2_credentials(root: Path | None) -> dict[str, str]:
+    """The R2 keys that are set; values already in the process environment win over .env."""
+    file_values = read_env_file(root / ".env") if root is not None else {}
+    found = {}
+    for key in R2_KEYS:
+        value = (os.environ.get(key) or file_values.get(key) or "").strip()
+        if value:
+            found[key] = value
+    return found
+
+
+def _is_bucket_name(remote: str) -> bool:
+    """`lessons` or `lessons/feed` is an R2 bucket; `name:bucket` is an rclone remote and paths are folders."""
+    return bool(remote) and ":" not in remote and not remote.startswith(("/", ".", "~"))
+
+
+def r2_problems(config: dict, root: Path) -> list[str]:
+    """Missing R2 keys when publish is set up for R2 (names only, never values)."""
+    remote = (_pub(config).get("remote") or "").strip()
+    if not _is_bucket_name(remote):
+        return []
+    missing = [key for key in R2_KEYS if key not in r2_credentials(root)]
+    if not missing:
+        return []
+    return [f"R2 keys missing from .env: {', '.join(missing)}; {README_HINT}"]
 
 
 def language_code(language: str | None) -> str:
@@ -311,7 +362,7 @@ def _dest(remote: str, name: str) -> str:
     return remote + name if remote.endswith((":", "/")) else f"{remote}/{name}"
 
 
-def require_upload_setup(config: dict) -> str:
+def require_upload_setup(config: dict, root: Path) -> str:
     """The rclone destination, or a FeedError saying what is missing (checked before anything is built)."""
     remote = (_pub(config).get("remote") or "").strip()
     if not remote:
@@ -320,20 +371,47 @@ def require_upload_setup(config: dict) -> str:
         raise FeedError(f"publish.base_url is not set in podcast.yaml; {README_HINT}")
     if not shutil.which("rclone"):
         raise FeedError(f"rclone is not installed (brew install rclone); {README_HINT}")
+    if _is_bucket_name(remote):
+        creds = r2_credentials(root)
+        missing = [key for key in R2_KEYS if key not in creds]
+        if missing:
+            raise FeedError(f"publish.remote {remote!r} is an R2 bucket, but these keys are missing from .env: "
+                            f"{', '.join(missing)}; {README_HINT}")
+        return f"{R2_REMOTE}:{remote}"
     return remote
+
+
+def _rclone_env(remote: str, creds: dict[str, str]) -> dict[str, str]:
+    """The environment for rclone. The R2 remote is defined here for the subprocess only; no config file is touched."""
+    env = dict(os.environ)
+    if remote.startswith(f"{R2_REMOTE}:"):
+        prefix = f"RCLONE_CONFIG_{R2_REMOTE.upper()}_"
+        env.update({
+            prefix + "TYPE": "s3",
+            prefix + "PROVIDER": "Cloudflare",
+            prefix + "ACCESS_KEY_ID": creds["R2_ACCESS_KEY_ID"],
+            prefix + "SECRET_ACCESS_KEY": creds["R2_SECRET_ACCESS_KEY"],
+            prefix + "ENDPOINT": f"https://{creds['R2_ACCOUNT_ID']}.r2.cloudflarestorage.com",
+            prefix + "NO_CHECK_BUCKET": "true",  # a token limited to one bucket cannot create buckets
+        })
+    return env
 
 
 def upload(root: Path, config: dict) -> list[list[str]]:
     """Upload site/ with rclone: audio and cover first, feed.xml last. Returns the commands run."""
-    remote = require_upload_setup(config)
+    remote = require_upload_setup(config, root)
+    creds = r2_credentials(root)
+    env = _rclone_env(remote, creds)
     site = root / SITE_DIR
     commands = [
         ["rclone", "copy", str(site), remote, "--checksum", "--exclude", FEED_FILE, "--exclude", STATE_FILE],
         ["rclone", "copyto", str(site / FEED_FILE), _dest(remote, FEED_FILE), "--checksum"],
     ]
     for cmd in commands:
-        res = subprocess.run(cmd, capture_output=True, text=True)
+        res = subprocess.run(cmd, capture_output=True, text=True, env=env)
         if res.returncode != 0:
             detail = (res.stderr or res.stdout).strip()
+            for secret in creds.values():
+                detail = detail.replace(secret, "***")
             raise FeedError(f"rclone failed ({' '.join(cmd[:2])}): {detail}")
     return commands

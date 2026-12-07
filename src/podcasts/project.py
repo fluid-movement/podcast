@@ -290,7 +290,10 @@ def check_settings(config: dict, root: Path | None = None) -> list[str]:
 
 
 def check_lesson(lesson: Lesson) -> list[str]:
+    from .feed import r2_problems
+
     problems = [f"{lesson.notes.name}: {p}" for p in check_settings(lesson.config, lesson.root)]
+    problems += [f"{lesson.notes.name}: {p}" for p in r2_problems(lesson.config, lesson.root)]
     unknown = set(lesson.meta) - LESSON_KEYS
     if unknown:
         problems.append(f"{lesson.notes.name}: unknown frontmatter keys: {', '.join(sorted(unknown))}")

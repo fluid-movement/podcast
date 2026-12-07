@@ -62,15 +62,16 @@ One-time setup:
 4. R2 **Manage API tokens > Create API token**, permission *Object Read & Write*, limited to that
    bucket. Note the access key id, secret access key and the account's S3 endpoint
    (`https://<account-id>.r2.cloudflarestorage.com`).
-5. Install rclone (`brew install rclone`) and run `rclone config`: new remote named `r2`, storage
-   `s3`, provider `Cloudflare`, paste the keys and the endpoint. Set `no_check_bucket = true` in
-   `~/.config/rclone/rclone.conf` under `[r2]` (tokens limited to one bucket cannot create buckets).
-   Credentials stay in rclone's config, never in this repo. Test with `rclone lsd r2:`.
+5. Install rclone (`brew install rclone`). Copy `.env.example` to `.env` in the repo root and fill in
+   `R2_ACCOUNT_ID` (the account id from the endpoint), `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY`.
+   `.env` is gitignored. There is no `rclone config` step: `podcast publish` hands these keys to rclone
+   for that run only and never writes `~/.config/rclone`. Bucket creation is turned off for that
+   remote, since a token limited to one bucket cannot create buckets.
 6. Fill the `publish:` block in `podcast.yaml`:
 
    ```yaml
    publish:
-     remote: r2:lessons                    # rclone remote:bucket (a sub-path like r2:lessons/feed works too)
+     remote: lessons                       # bucket name (a sub-path like lessons/feed works too); keys come from .env
      base_url: https://pub-<id>.r2.dev     # public URL of that bucket/path
      title: Audio Lessons                  # optional; also printed on the generated cover
      description: Audio lessons generated from my own notes.
@@ -80,6 +81,7 @@ One-time setup:
 
    `podcast check` validates these keys. A lesson may set `description:` in its frontmatter; without
    it the episode description lists the script's chapter headings.
+   An rclone remote you configured yourself (`remote: r2:lessons`) also works and then needs no `.env` keys.
 7. `podcast publish`, then in Pocket Casts: **Discover > search field > paste
    `<base_url>/feed.xml`** (or Profile > Settings > Import / add by URL) and subscribe. Any other
    podcast app that takes a feed URL works the same way.

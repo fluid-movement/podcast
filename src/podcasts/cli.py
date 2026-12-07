@@ -316,7 +316,7 @@ def publish(as_json: Annotated[bool, typer.Option("--json")] = False):
 
     root, cfg = _feed_config()
     try:
-        remote = require_upload_setup(cfg)
+        remote = require_upload_setup(cfg, root)
         summary = build_site(root, cfg)
         upload(root, cfg)
     except FeedError as e:

@@ -1,0 +1,1 @@
+- 2026-12-07T08:43:47Z claude-code: Implemented, ready for check: R2 keys read from a gitignored .env (process env wins), bucket remotes uploaded through a subprocess-only podcastr2 rclone remote, missing keys reported by check and publish without values, secrets redacted from rclone errors, README and .env.example updated; uv run pytest 42 passed.

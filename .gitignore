@@ -1,6 +1,7 @@
 .venv/
 __pycache__/
 .DS_Store
+.env
 # generated audio and caches
 build/
 episodes/

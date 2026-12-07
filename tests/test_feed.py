@@ -179,12 +179,14 @@ def test_feed_command_json_and_missing_base_url(project):
 class FakeRclone:
     def __init__(self, fail_on: int | None = None):
         self.calls: list[list[str]] = []
+        self.envs: list[dict | None] = []
         self.fail_on = fail_on
 
     def __call__(self, cmd, **kw):
         if cmd[0] != "rclone":
             return subprocess.run(cmd, **kw)
         self.calls.append(cmd)
+        self.envs.append(kw.get("env"))
         return subprocess.CompletedProcess(cmd, 1 if self.fail_on == len(self.calls) else 0, "", "boom")
 
 
@@ -362,3 +364,97 @@ def test_check_warns_about_duplicate_episodes(project):
     _plain(project, "s/02-b.md", "S", "episode: 1\n")
     _, out = _check_json(project)
     assert any("episode 1 more than once" in w for w in out["_warnings"])
+
+
+R2_VALUES = {"R2_ACCOUNT_ID": "acct123", "R2_ACCESS_KEY_ID": "key-id-secret", "R2_SECRET_ACCESS_KEY": "sec-value-xyz"}
+
+
+@pytest.fixture
+def no_r2_env(monkeypatch):
+    for key in R2_VALUES:
+        monkeypatch.delenv(key, raising=False)
+
+
+def _write_env(root: Path, **values) -> None:
+    (root / ".env").write_text("".join(f"{k}={v}\n" for k, v in values.items()))
+
+
+def test_r2_bucket_from_env_file(project, monkeypatch, no_r2_env):
+    _lesson(project, "01-find", "A", 1, b"a")
+    _write_env(project, **R2_VALUES)
+    _edit_config(project, remote="lessons/feed")
+    fake = FakeRclone()
+    monkeypatch.setattr(feed_mod.subprocess, "run", fake)
+    monkeypatch.setattr(feed_mod.shutil, "which", lambda n: "/usr/bin/" + n)
+    res = runner.invoke(app, ["publish", "--json"])
+    assert res.exit_code == 0, res.output
+    assert json.loads(res.stdout)["remote"] == "podcastr2:lessons/feed"
+    first, last = fake.calls
+    assert first[3] == "podcastr2:lessons/feed" and last[3] == "podcastr2:lessons/feed/feed.xml"
+    env = fake.envs[0]
+    assert env["RCLONE_CONFIG_PODCASTR2_TYPE"] == "s3"
+    assert env["RCLONE_CONFIG_PODCASTR2_PROVIDER"] == "Cloudflare"
+    assert env["RCLONE_CONFIG_PODCASTR2_ACCESS_KEY_ID"] == "key-id-secret"
+    assert env["RCLONE_CONFIG_PODCASTR2_SECRET_ACCESS_KEY"] == "sec-value-xyz"
+    assert env["RCLONE_CONFIG_PODCASTR2_ENDPOINT"] == "https://acct123.r2.cloudflarestorage.com"
+    # secrets go through the environment only, never the command line, and no config file is named
+    for cmd in fake.calls:
+        assert not any(v in " ".join(cmd) for v in R2_VALUES.values())
+        assert "--config" not in cmd
+    assert "sec-value-xyz" not in res.output
+
+
+def test_process_environment_overrides_env_file(project, monkeypatch, no_r2_env):
+    _lesson(project, "01-find", "A", 1, b"a")
+    _write_env(project, **R2_VALUES)
+    _edit_config(project, remote="lessons")
+    monkeypatch.setenv("R2_SECRET_ACCESS_KEY", "from-process")
+    fake = FakeRclone()
+    monkeypatch.setattr(feed_mod.subprocess, "run", fake)
+    monkeypatch.setattr(feed_mod.shutil, "which", lambda n: "/usr/bin/" + n)
+    assert runner.invoke(app, ["publish"]).exit_code == 0
+    assert fake.envs[0]["RCLONE_CONFIG_PODCASTR2_SECRET_ACCESS_KEY"] == "from-process"
+
+
+def test_missing_r2_keys_are_named_without_values(project, monkeypatch, no_r2_env):
+    _lesson(project, "01-find", "A", 1, b"a")
+    _write_env(project, R2_ACCOUNT_ID="acct123", R2_ACCESS_KEY_ID="key-id-secret")
+    _edit_config(project, remote="lessons")
+    monkeypatch.setattr(feed_mod.shutil, "which", lambda n: "/usr/bin/" + n)
+    res = runner.invoke(app, ["publish"])
+    assert res.exit_code == 1 and "R2_SECRET_ACCESS_KEY" in res.output and "README" in res.output
+    assert "key-id-secret" not in res.output and "acct123" not in res.output
+    assert not (project / "site").exists()
+
+    res = runner.invoke(app, ["check"])
+    assert res.exit_code == 1 and "R2_SECRET_ACCESS_KEY" in res.output and "README" in res.output
+    assert "key-id-secret" not in res.output
+
+    _write_env(project, **R2_VALUES)
+    assert runner.invoke(app, ["check"]).exit_code == 0
+
+
+def test_rclone_error_redacts_secrets(project, monkeypatch, no_r2_env):
+    _lesson(project, "01-find", "A", 1, b"a")
+    _write_env(project, **R2_VALUES)
+    _edit_config(project, remote="lessons")
+    monkeypatch.setattr(feed_mod.shutil, "which", lambda n: "/usr/bin/" + n)
+
+    def leaky(cmd, **kw):
+        return subprocess.CompletedProcess(cmd, 1, "", "auth failed for sec-value-xyz")
+
+    monkeypatch.setattr(feed_mod.subprocess, "run", leaky)
+    res = runner.invoke(app, ["publish"])
+    assert res.exit_code == 1 and "rclone failed" in res.output
+    assert "sec-value-xyz" not in res.output and "***" in res.output
+
+
+def test_explicit_remote_ignores_r2_keys(project, monkeypatch, no_r2_env):
+    _lesson(project, "01-find", "A", 1, b"a")
+    _write_env(project, R2_ACCOUNT_ID="acct123")  # partial keys do not matter for an explicit rclone remote
+    fake = FakeRclone()
+    monkeypatch.setattr(feed_mod.subprocess, "run", fake)
+    monkeypatch.setattr(feed_mod.shutil, "which", lambda n: "/usr/bin/" + n)
+    assert runner.invoke(app, ["publish"]).exit_code == 0
+    assert fake.calls[0][3] == "r2:lessons" and "RCLONE_CONFIG_PODCASTR2_TYPE" not in fake.envs[0]
+    assert runner.invoke(app, ["check"]).exit_code == 0
