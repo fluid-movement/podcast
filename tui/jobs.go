@@ -3,11 +3,9 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"regexp"
-	"strings"
 )
 
-// Job is one entry of `podcast jobs --json`.
+// Job is the render `podcast jobs --json` reports: the running one, else the last one.
 type Job struct {
 	ID         string   `json:"id"`
 	PID        int      `json:"pid"`
@@ -36,21 +34,20 @@ func (r *Runner) Jobs() ([]Job, error) {
 	return j, json.Unmarshal(out, &j)
 }
 
-// Cancel runs `podcast cancel <id>`.
-func (r *Runner) Cancel(id string) error {
-	_, err := r.output("cancel", id)
+// Cancel runs `podcast cancel`: it stops the one render of this machine, whoever started it.
+func (r *Runner) Cancel() error {
+	_, err := r.output("cancel")
 	return err
 }
 
-var busyRe = regexp.MustCompile(`already being rendered by job (\S+)`)
-
-// BusyJob extracts the job id from the CLI's "already being rendered" refusal.
-func BusyJob(line string) (string, bool) {
-	m := busyRe.FindStringSubmatch(line)
-	if m == nil {
-		return "", false
+// runningJob is the render holding the machine's render lock, if any (`podcast jobs` lists at most one).
+func runningJob(jobs []Job) (Job, bool) {
+	for _, j := range jobs {
+		if j.Running() {
+			return j, true
+		}
 	}
-	return m[1], true
+	return Job{}, false
 }
 
 // fmtETA renders seconds as "~45s" or "~6m".
@@ -74,60 +71,17 @@ func (j Job) Badge() string {
 }
 
 // lessonBadges maps a lesson slug (notes file name without extension) to its live badge.
-// The lesson a job is on shows its progress; the others in the job show "queued".
+// The lesson being rendered shows its progress; the others in the same render show "waiting".
 func lessonBadges(jobs []Job) map[string]string {
 	out := map[string]string{}
-	for _, j := range jobs {
-		if !j.Running() {
-			continue
-		}
+	if j, ok := runningJob(jobs); ok {
 		for _, l := range j.Lessons {
 			if l == j.Lesson {
 				out[l] = j.Badge()
-			} else if _, ok := out[l]; !ok {
-				out[l] = "queued"
+			} else {
+				out[l] = "waiting"
 			}
 		}
 	}
 	return out
-}
-
-// runningJobFor returns the running job rendering (or queueing) the slug.
-func runningJobFor(jobs []Job, slug string) (Job, bool) {
-	for _, j := range jobs {
-		if !j.Running() {
-			continue
-		}
-		for _, l := range j.Lessons {
-			if l == slug {
-				return j, true
-			}
-		}
-	}
-	return Job{}, false
-}
-
-func jobByID(jobs []Job, id string) (Job, bool) {
-	for _, j := range jobs {
-		if j.ID == id {
-			return j, true
-		}
-	}
-	return Job{}, false
-}
-
-// jobLine is one row of the jobs view.
-func jobLine(j Job) string {
-	what := j.Lesson
-	if what == "" {
-		what = strings.Join(j.Lessons, ",")
-	}
-	s := fmt.Sprintf("%-9s %s  %s", j.State, j.ID, what)
-	if j.Total > 0 {
-		s += fmt.Sprintf("  %d/%d", j.Done, j.Total)
-	}
-	if j.Running() && j.ETASeconds != nil {
-		s += " " + fmtETA(*j.ETASeconds)
-	}
-	return s
 }

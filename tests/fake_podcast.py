@@ -1,6 +1,7 @@
 """`podcast` with TTS, Whisper and ffmpeg mocked; each chunk sleeps PODCAST_FAKE_SLEEP seconds."""
 
 import os
+import subprocess
 import sys
 import time
 
@@ -11,6 +12,9 @@ from podcasts.cli import app
 
 
 def fake_synth(model_id, text, ref_wav, ref_text, temperature, seed, language):
+    if os.environ.get("PODCAST_FAKE_CHILD"):  # stands in for ffmpeg: a child of the render
+        child = subprocess.Popen(["sleep", "60"])
+        open(os.environ["PODCAST_FAKE_CHILD"], "w").write(str(child.pid))
     time.sleep(float(os.environ.get("PODCAST_FAKE_SLEEP", "0")))
     return np.sin(np.arange(12000) / 20).astype(np.float32) * 0.3, 24000
 

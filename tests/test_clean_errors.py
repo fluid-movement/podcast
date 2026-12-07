@@ -96,7 +96,7 @@ def test_unexpected_exception_is_a_json_error(proj, monkeypatch, name):
     monkeypatch.setattr(cli_mod, "lesson_status", boom)
     monkeypatch.setattr(cli_mod, "check_lesson", boom)
     monkeypatch.setattr(cli_mod, "config_report", boom)
-    monkeypatch.setattr(jobs_mod, "list_jobs", boom)
+    monkeypatch.setattr(jobs_mod, "current_job", boom)
     monkeypatch.setattr(voices_mod, "list_voices", boom)
     _assert_clean(runner.invoke(app, JSON_COMMANDS[name]), "kaboom")
 

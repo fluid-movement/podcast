@@ -79,6 +79,32 @@ def _clean_errors(fn):
     return wrapper
 
 
+def _render_in_own_session() -> int:
+    """Run this same command as a child that leads its own session; wait for it and return its exit code.
+
+    `podcast cancel` signals that session's process group, so the render and its children (ffmpeg) end together,
+    and a terminal closing does not reach it. The child takes the render lock, never this process.
+    """
+    import subprocess
+
+    child = subprocess.Popen([sys.executable, *sys.orig_argv[1:]], start_new_session=True)
+
+    def forward(signum, frame):
+        try:
+            os.killpg(child.pid, signum)
+        except ProcessLookupError:
+            pass
+
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, forward)
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    while True:
+        try:
+            return child.wait()
+        except KeyboardInterrupt:
+            pass
+
+
 def _stay_awake(name: str) -> None:
     """Re-exec under `awake run` so the Mac stays awake exactly as long as this command runs."""
     if os.environ.get("AWAKE_ID") or os.environ.get("PODCAST_NO_AWAKE") or not shutil.which("awake"):
@@ -253,18 +279,22 @@ def render(paths: Paths = None,
         return
     # Re-exec under `awake run` before touching file descriptors: an exec inherits them.
     _stay_awake("podcast-render")
+    if not os.environ.get("PODCAST_RENDER_INLINE") and os.getsid(0) != os.getpid():
+        raise typer.Exit(_render_in_own_session())
 
-    from .jobs import Job, LessonBusy
+    from .jobs import RenderBusy, RenderLog, acquire, release
 
     try:
-        job = Job(todo[0].root, todo)
-    except LessonBusy as e:
+        acquire([lesson.slug for lesson in todo])
+    except RenderBusy as e:
         typer.secho(f"error: {e}", fg="red", err=True)
         raise typer.Exit(1)
+    job = RenderLog(todo[0].root, [lesson.slug for lesson in todo])
 
     def on_term(signum, frame):  # `podcast cancel` sends SIGTERM
         job.log("cancelled")
         job.finish("cancelled")
+        release()
         sys.stdout.flush()
         sys.stderr.flush()
         os._exit(128 + signum)
@@ -315,6 +345,7 @@ def render(paths: Paths = None,
         state = "failed" if failed else "done"
     finally:
         job.finish(state)
+        release()
     if failed:
         raise typer.Exit(1)
 
@@ -374,19 +405,20 @@ def publish(as_json: Annotated[bool, typer.Option("--json")] = False,
 @app.command()
 @_clean_errors
 def jobs(as_json: Annotated[bool, typer.Option("--json")] = False):
-    """List running and recent render jobs with progress, ETA and the last log lines."""
-    from .jobs import list_jobs
+    """Show the running render (from the render lock and its log), or the last one, with progress, ETA and log tail."""
+    from .jobs import current_job
 
-    rows = list_jobs(find_root(Path.cwd()))
+    job = current_job(find_root(Path.cwd()))
+    rows = [job] if job else []
     if as_json:
         print(json.dumps(rows, indent=2))
         return
     if not rows:
-        print("no jobs")
-    colors = {"running": "yellow", "done": "green"}
+        print("no render")
     for r in rows:
+        colors = {"running": "yellow", "done": "green"}
         eta = f"  eta {r['eta_seconds'] // 60}m{r['eta_seconds'] % 60:02d}s" if r["eta_seconds"] is not None else ""
-        typer.secho(f"{r['id']}  {r['state']:<9}", fg=colors.get(r["state"], "red"), nl=False)
+        typer.secho(f"{r['state']:<9}", fg=colors.get(r["state"], "red"), nl=False)
         print(f" pid {r['pid']}  {r['lesson'] or ','.join(r['lessons'])}  {r['done']}/{r['total']}"
               f"{'  [' + r['section'] + ']' if r['section'] else ''}{eta}")
         for line in r["log_tail"]:
@@ -395,18 +427,14 @@ def jobs(as_json: Annotated[bool, typer.Option("--json")] = False):
 
 @app.command()
 @_clean_errors
-def cancel(job_id: Annotated[str, typer.Argument(help="Job id from `podcast jobs`")]):
-    """Stop a running render (however it was started) and mark its job cancelled."""
-    from .jobs import cancel_job
+def cancel():
+    """Stop the running render (however it was started), with its child processes. Does nothing if none runs."""
+    from .jobs import cancel_render
 
-    try:
-        state = cancel_job(find_root(Path.cwd()), job_id)
-    except KeyError:
-        typer.secho(f"error: no job {job_id}", fg="red", err=True)
+    if not cancel_render():
+        typer.secho("error: no render running", fg="red", err=True)
         raise typer.Exit(1)
-    print(f"{job_id}: {state}")
-    if state != "cancelled":
-        raise typer.Exit(1)
+    print("cancelled")
 
 
 @app.command()

@@ -25,7 +25,6 @@ const (
 	modeDetail
 	modeVoices
 	modeJob
-	modeJobs
 	modeText // full text of the last long message (e.g. a publish error)
 )
 
@@ -62,21 +61,16 @@ type (
 		jobs []Job
 		err  error
 	}
-	tickMsg   struct{}
-	cancelMsg struct {
-		id  string
-		err error
-	}
+	tickMsg    struct{}
+	cancelMsg  struct{ err error }
 	startedMsg struct {
 		d     *Detached
 		title string
 		slugs []string // lessons the job renders (nil: any)
-		known map[string]bool
+		known string   // id of the render listed before this one started
 		err   error
 	}
-	busyMsg struct {
-		id string
-	}
+	busyMsg    struct{ lessons string }
 	publishMsg struct {
 		res *PublishResult
 		err error
@@ -124,15 +118,11 @@ type model struct {
 
 	bar progress.Model
 
-	jobs       []Job
-	jobsErr    string
-	jCursor    int
-	ownJobs    map[string]bool // jobs started by this TUI session
-	attach     string          // job id shown in the render view
-	pend       *startedMsg     // a render just started, its job not yet seen in `podcast jobs`
-	attachBack mode
-	confirm    string // job id awaiting a cancel confirmation
-	busy       string // job id from an "already being rendered" refusal
+	jobs    []Job
+	jobsErr string
+	own     string      // id of the render this TUI session started
+	pend    *startedMsg // a render just started, not yet seen in `podcast jobs`
+	confirm bool        // waiting for y/n to cancel a render this session did not start
 }
 
 func newModel(run *Runner) model {
@@ -140,7 +130,7 @@ func newModel(run *Runner) model {
 	in.CharLimit = 500
 	in.Prompt = "> "
 	return model{
-		run: run, input: in, ownJobs: map[string]bool{},
+		run: run, input: in,
 		bar: progress.New(progress.WithDefaultGradient(), progress.WithWidth(40)),
 	}
 }
@@ -161,8 +151,8 @@ func (m model) loadJobs() tea.Cmd {
 	return func() tea.Msg { j, err := m.run.Jobs(); return jobsMsg{j, err} }
 }
 
-func (m model) doCancel(id string) tea.Cmd {
-	return func() tea.Msg { return cancelMsg{id, m.run.Cancel(id)} }
+func (m model) doCancel() tea.Cmd {
+	return func() tea.Msg { return cancelMsg{m.run.Cancel()} }
 }
 
 func (m model) loadConfig(file string) tea.Cmd {
@@ -187,25 +177,19 @@ func (m model) doPreview(voice string) tea.Cmd {
 	}
 }
 
-// startRender starts a detached render after checking no job is already rendering the lesson.
-func (m model) startRender(title, slug string, args ...string) tea.Cmd {
+// startRender starts a detached render unless one is already running (the CLI refuses a second anyway).
+func (m model) startRender(title string, args ...string) tea.Cmd {
 	return func() tea.Msg {
 		jobs, err := m.run.Jobs()
-		if err == nil && slug != "" {
-			if j, ok := runningJobFor(jobs, slug); ok {
-				return busyMsg{id: j.ID}
-			}
+		if j, ok := runningJob(jobs); err == nil && ok {
+			return busyMsg{lessons: strings.Join(j.Lessons, ", ")}
 		}
-		known := map[string]bool{}
-		for _, j := range jobs {
-			known[j.ID] = true
+		known := ""
+		if len(jobs) > 0 {
+			known = jobs[0].ID
 		}
 		d, err := m.run.StartDetached(append([]string{"render"}, args...)...)
-		msg := startedMsg{d: d, title: title, known: known, err: err}
-		if slug != "" {
-			msg.slugs = []string{slug}
-		}
-		return msg
+		return startedMsg{d: d, title: title, known: known, err: err}
 	}
 }
 
@@ -287,16 +271,13 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, next
 		}
 		m.jobsErr = ""
-		finished := false
-		for _, old := range m.jobs {
-			if nj, ok := jobByID(msg.jobs, old.ID); old.Running() && (!ok || !nj.Running()) {
-				finished = true
-			}
-		}
+		_, was := runningJob(m.jobs)
 		m.jobs = msg.jobs
 		m.matchPending()
-		m.jCursor = min(m.jCursor, max(len(m.jobs)-1, 0))
-		if finished {
+		if _, now := runningJob(m.jobs); was && !now {
+			if len(m.jobs) > 0 && m.jobs[0].Error != "" {
+				m.say("render "+m.jobs[0].State+": "+m.jobs[0].Error, true)
+			}
 			return m, tea.Batch(next, m.loadStatus(), m.loadUnpub())
 		}
 		return m, next
@@ -306,7 +287,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			m.say("cancel failed: "+msg.err.Error(), true)
 		} else {
-			m.say("cancelled "+msg.id, false)
+			m.say("cancelled the render", false)
 		}
 		return m, m.loadJobs()
 	case configMsg:
@@ -342,15 +323,15 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.say("played "+msg.voice, false)
 		}
 	case busyMsg:
-		m.mode, m.attach, m.pend, m.attachBack = modeJob, msg.id, nil, modeList
-		m.say("already rendering as job "+msg.id+": attached", false)
+		m.mode, m.pend = modeJob, nil
+		m.say("render running: "+msg.lessons, false)
 	case startedMsg:
 		if msg.err != nil {
 			m.say("start failed: "+msg.err.Error(), true)
 			break
 		}
 		m.pend = &msg
-		m.mode, m.attach, m.attachBack = modeJob, "", modeList
+		m.mode = modeJob
 		return m, tea.Batch(waitExit(msg.d, m.run), m.loadJobs())
 	case exitedMsg:
 		if msg.pid < 0 { // script generation finished
@@ -366,10 +347,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.matchPending()
 		if m.pend != nil && m.pend.d.Pid == msg.pid {
-			// the process ended and left no job: nothing to render, or the CLI refused
-			why := "the render exited without starting a job (up to date, or refused)"
+			// the process ended and no render showed up: nothing to render, or the CLI refused
+			why := "the render exited without rendering (up to date, or refused)"
 			if msg.err != nil {
-				why = "the render exited without starting a job: " + msg.err.Error()
+				why = "the render exited without rendering: " + msg.err.Error()
 			}
 			m.pend = nil
 			m.mode = modeList
@@ -382,23 +363,14 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// matchPending finds the job of a render this session just started: by pid, else (when
-// the CLI re-executes through another process such as uv) the new running job for the lesson.
+// matchPending recognizes the render this session just started: the running one that is not the
+// render listed before it started. (The CLI may start through other processes, so pids do not match.)
 func (m *model) matchPending() {
 	if m.pend == nil {
 		return
 	}
-	for _, j := range m.jobs {
-		byPID := j.PID == m.pend.d.Pid
-		fresh := false
-		if !m.pend.known[j.ID] && j.Running() && m.pend.slugs != nil {
-			_, fresh = runningJobFor([]Job{j}, m.pend.slugs[0])
-		}
-		if byPID || fresh {
-			m.ownJobs[j.ID] = true
-			m.attach, m.pend = j.ID, nil
-			return
-		}
+	if j, ok := runningJob(m.jobs); ok && j.ID != m.pend.known {
+		m.own, m.pend = j.ID, nil
 	}
 }
 
@@ -414,12 +386,11 @@ func (m model) onKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if s == "ctrl+c" {
 		return m, tea.Quit
 	}
-	if m.confirm != "" {
-		id := m.confirm
-		m.confirm = ""
+	if m.confirm {
+		m.confirm = false
 		if s == "y" || s == "Y" {
-			m.say("cancelling "+id+" ...", false)
-			return m, m.doCancel(id)
+			m.say("cancelling ...", false)
+			return m, m.doCancel()
 		}
 		m.say("cancel aborted", false)
 		return m, nil
@@ -451,8 +422,6 @@ func (m model) onKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.mode = modeList
 		}
 		return m, nil
-	case modeJobs:
-		return m.jobsKey(s)
 	default:
 		return m.jobKey(s, k)
 	}
@@ -476,14 +445,10 @@ func (m model) listKey(s string) (tea.Model, tea.Cmd) {
 	case "v":
 		m.mode = modeVoices
 		return m, m.loadVoices()
-	case "J":
-		m.mode = modeJobs
-		return m, m.loadJobs()
 	case "a":
-		if ok {
-			if j, running := runningJobFor(m.jobs, slugOf(l.Notes)); running {
-				return m.attachTo(j.ID, modeList), nil
-			}
+		if _, running := runningJob(m.jobs); running {
+			m.mode, m.pend = modeJob, nil
+		} else {
 			m.say("not rendering", false)
 		}
 	case "enter":
@@ -493,10 +458,10 @@ func (m model) listKey(s string) (tea.Model, tea.Cmd) {
 		}
 	case "r":
 		if ok {
-			return m, m.startRender("render "+l.Notes, slugOf(l.Notes), l.Notes)
+			return m, m.startRender("render "+l.Notes, l.Notes)
 		}
 	case "R":
-		return m, m.startRender("render all pending lessons", "")
+		return m, m.startRender("render all pending lessons")
 	case "p":
 		if m.publishing {
 			m.say("a publish is already running", false)
@@ -535,7 +500,7 @@ func (m model) detailKey(s string) (tea.Model, tea.Cmd) {
 			return m, m.input.Focus()
 		}
 	case "r":
-		return m, m.startRender("render "+m.detailOf, slugOf(m.detailOf), m.detailOf)
+		return m, m.startRender("render "+m.detailOf, m.detailOf)
 	case "g", "G":
 		args := []string{"script", m.detailOf}
 		if s == "G" {
@@ -571,43 +536,18 @@ func slugOf(notes string) string {
 	return strings.TrimSuffix(base, filepath.Ext(base))
 }
 
-func (m model) attachTo(id string, back mode) model {
-	m.mode, m.attach, m.attachBack, m.pend = modeJob, id, back, nil
-	return m
-}
-
-// requestCancel cancels a job right away when this session started it, else asks first.
+// requestCancel cancels the running render right away when this session started it, else asks first.
 func (m model) requestCancel(j Job) (tea.Model, tea.Cmd) {
 	if !j.Running() {
-		m.say("job is not running", false)
+		m.say("no render is running", false)
 		return m, nil
 	}
-	if m.ownJobs[j.ID] {
-		m.say("cancelling "+j.ID+" ...", false)
-		return m, m.doCancel(j.ID)
+	if m.own == j.ID {
+		m.say("cancelling ...", false)
+		return m, m.doCancel()
 	}
-	m.confirm = j.ID
-	m.say("job "+j.ID+" was not started from this TUI. Cancel it? (y/n)", false)
-	return m, nil
-}
-
-func (m model) jobsKey(s string) (tea.Model, tea.Cmd) {
-	switch s {
-	case "esc", "q":
-		m.mode = modeList
-	case "up", "k":
-		m.jCursor = max(m.jCursor-1, 0)
-	case "down", "j":
-		m.jCursor = min(m.jCursor+1, max(len(m.jobs)-1, 0))
-	case "enter", "a":
-		if m.jCursor < len(m.jobs) {
-			return m.attachTo(m.jobs[m.jCursor].ID, modeJobs), nil
-		}
-	case "x":
-		if m.jCursor < len(m.jobs) {
-			return m.requestCancel(m.jobs[m.jCursor])
-		}
-	}
+	m.confirm = true
+	m.say("this render was not started from this TUI. Cancel it? (y/n)", false)
 	return m, nil
 }
 
@@ -616,9 +556,9 @@ func (m model) jobKey(s string, k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "q":
 		return m, tea.Quit
 	case "esc":
-		m.mode, m.attach, m.pend = m.attachBack, "", nil
+		m.mode, m.pend = modeList, nil
 	case "x":
-		if j, ok := jobByID(m.jobs, m.attach); ok {
+		if j, ok := runningJob(m.jobs); ok {
 			return m.requestCancel(j)
 		}
 	}
@@ -654,8 +594,6 @@ func (m model) View() string {
 		b.WriteString(m.detailView())
 	case modeVoices:
 		b.WriteString(m.voicesView())
-	case modeJobs:
-		b.WriteString(m.jobsView())
 	case modeText:
 		b.WriteString(m.textView())
 	default:
@@ -794,7 +732,7 @@ func (m model) listView() string {
 		pub = "publishing ..."
 	}
 	return m.screen(header, body, cursorLine,
-		m.footer("j/k move  enter details  r render  R render all pending  a attach  J jobs  g script  G script --force  "+pub+"  "+more+"v voices  u refresh  q quit"))
+		m.footer("j/k move  enter details  r render  R render all pending  a render panel  g script  G script --force  "+pub+"  "+more+"v voices  u refresh  q quit"))
 }
 
 // unpubSummary is the header note on feed changes not yet published.
@@ -876,41 +814,12 @@ func (m model) voicesView() string {
 		m.footer("j/k move  enter/p preview (renders a sample, then plays it)  esc back"))
 }
 
-func (m model) jobsView() string {
-	var body []string
-	if m.jobsErr != "" {
-		body = append(body, errSt.Render(clip("jobs failed: "+m.jobsErr, m.width)))
-	}
-	if len(m.jobs) == 0 {
-		body = append(body, dimSt.Render("no jobs"))
-	}
-	cursorLine := 0
-	for i, j := range m.jobs {
-		line := clip(jobLine(j), m.width-2)
-		switch {
-		case i == m.jCursor:
-			cursorLine = len(body)
-			body = append(body, selSt.Render("> "+line))
-		case j.Running():
-			body = append(body, "  "+warnSt.Render(line))
-		case j.State == "done":
-			body = append(body, "  "+okSt.Render(line))
-		case j.State == "cancelled":
-			body = append(body, "  "+dimSt.Render(line))
-		default:
-			body = append(body, "  "+errSt.Render(line))
-		}
-	}
-	return m.screen(titleSt.Render("Render jobs"), body, cursorLine,
-		m.footer("j/k move  enter/a attach  x cancel  esc back"))
-}
-
-// attachView shows a job known only from `podcast jobs`: live progress and its log tail.
+// attachView is the render panel: progress bar, current lesson, log tail and cancel.
 func (m model) attachView() string {
-	j, ok := jobByID(m.jobs, m.attach)
-	if !ok {
-		return titleSt.Render("job "+m.attach) + "\n\n" + dimSt.Render("job not found (pruned?)  esc back")
+	if len(m.jobs) == 0 {
+		return titleSt.Render("Render") + "\n\n" + dimSt.Render("no render yet  esc back")
 	}
+	j := m.jobs[0]
 	frac := 0.0
 	if j.Total > 0 {
 		frac = float64(j.Done) / float64(j.Total)
@@ -925,7 +834,7 @@ func (m model) attachView() string {
 	if j.Running() && j.ETASeconds != nil {
 		lbl += ", " + fmtETA(*j.ETASeconds) + " left"
 	}
-	header := titleSt.Render(clip("job "+j.ID, m.width)) + "\n" +
+	header := titleSt.Render(clip("Render "+strings.Join(j.Lessons, ", "), m.width)) + "\n" +
 		m.bar.ViewAs(frac) + "\n" + clip(lbl, m.width) + "\n"
 	var body []string
 	for _, l := range j.LogTail {
@@ -943,7 +852,7 @@ func (m model) attachView() string {
 }
 
 func (m model) jobView() string {
-	if m.attach == "" && m.pend != nil {
+	if _, running := runningJob(m.jobs); m.pend != nil && !running {
 		return titleSt.Render(clip(m.pend.title, m.width)) + "\n\n" + dimSt.Render("starting ...  esc back (the render keeps running)")
 	}
 	return m.attachView()
