@@ -1,0 +1,2 @@
+- [ ] SKILL.md series-plan and notes guidance covers listener understanding (definitions, examples, term order, continuity)
+- [ ] No guidance contradicts prompts/script_writer.md or the CLI formats; podcast check behaviour described correctly
