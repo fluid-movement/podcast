@@ -348,7 +348,7 @@ NUMERIC_SETTINGS = [
 
 def check_settings(config: dict, root: Path | None = None) -> list[str]:
     """Type and range problems in the effective settings."""
-    from .feed import check_publish
+    from .pubsettings import check_publish
 
     problems = check_publish(config, root)
     for path, typ, lo, hi in NUMERIC_SETTINGS:
@@ -373,7 +373,7 @@ def check_settings(config: dict, root: Path | None = None) -> list[str]:
 
 
 def check_lesson(lesson: Lesson) -> list[str]:
-    from .feed import r2_problems
+    from .pubsettings import r2_problems
 
     problems = [f"{lesson.notes.name}: {p}" for p in check_settings(lesson.config, lesson.root)]
     problems += [f"{lesson.notes.name}: {p}" for p in r2_problems(lesson.config, lesson.root)]

@@ -6,3 +6,9 @@ def render_lock(tmp_path_factory, monkeypatch):
     """Tests never touch the real machine-wide lock; renders run in the test process unless a test says otherwise."""
     monkeypatch.setenv("PODCAST_RENDER_LOCK", str(tmp_path_factory.mktemp("lock") / "render.lock"))
     monkeypatch.setenv("PODCAST_RENDER_INLINE", "1")
+
+
+@pytest.fixture(autouse=True)
+def publish_lock_dir(tmp_path_factory, monkeypatch):
+    """Publish locks live in a temp folder, never in the real ~/.cache/podcast."""
+    monkeypatch.setenv("PODCAST_PUBLISH_LOCK_DIR", str(tmp_path_factory.mktemp("publock")))

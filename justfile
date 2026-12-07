@@ -42,11 +42,7 @@ script *args:
 render *paths:
     uv run podcast render {{paths}}
 
-# Build site/ (feed.xml, MP3s, cover) without uploading
-feed:
-    uv run podcast feed
-
-# Build the feed and upload it to the rclone remote in podcast.yaml
+# Upload new audio and the feed to the bucket prefix in podcast.yaml
 publish:
     uv run podcast publish
 

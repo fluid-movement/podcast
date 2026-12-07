@@ -2,6 +2,8 @@ package main
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -61,5 +63,81 @@ func TestUnpublishedShownInHeader(t *testing.T) {
 	v := mm.(model).View()
 	if !strings.Contains(v, "2 unpublished (1 new, 0 changed, 1 removed)") || !strings.Contains(v, "p publish") {
 		t.Fatalf("header missing counts:\n%s", v)
+	}
+}
+
+func TestPublishAsksBeforeRemovingAndPassesRemove(t *testing.T) {
+	args := filepath.Join(t.TempDir(), "args")
+	t.Setenv("FAKE_PUBLISH_ARGS", args)
+	t.Setenv("FAKE_DRY_REMOVED", "1")
+	m := newModel(fakeRunner(t))
+	m.width, m.height = 100, 20
+	u, err := m.run.Unpublished()
+	if err != nil || len(u.Removed) != 1 || u.Count() != 2 {
+		t.Fatalf("unpublished: %+v %v", u, err)
+	}
+	mm, _ := m.Update(unpubMsg{u: u})
+	mm, cmd := mm.(model).Update(keyP())
+	m = mm.(model)
+	if cmd != nil || m.publishing || !m.confirmPublish || !strings.Contains(m.flash, "REMOVE 1") || !strings.Contains(m.flash, "Gone C") {
+		t.Fatalf("p with removals must ask first: publishing=%v flash=%q", m.publishing, m.flash)
+	}
+	// any key but y aborts
+	mm, cmd = m.Update(keyE())
+	if cmd != nil || mm.(model).publishing || mm.(model).confirmPublish {
+		t.Fatal("a key other than y must abort the publish")
+	}
+	mm, _ = m.Update(keyE())
+	mm, _ = mm.(model).Update(unpubMsg{u: u})
+	mm, _ = mm.(model).Update(keyP())
+	mm, cmd = mm.(model).Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	m = mm.(model)
+	if cmd == nil || !m.publishing || !m.removing {
+		t.Fatal("y must start the publish with removal")
+	}
+	cmd()
+	if got, _ := os.ReadFile(args); strings.TrimSpace(string(got)) != "publish --json --remove" {
+		t.Fatalf("the TUI must pass --remove after confirmation: %q", got)
+	}
+}
+
+func TestPublishWithoutRemovalsStartsAtOnceWithoutRemove(t *testing.T) {
+	args := filepath.Join(t.TempDir(), "args")
+	t.Setenv("FAKE_PUBLISH_ARGS", args)
+	m := newModel(fakeRunner(t))
+	m.width, m.height = 100, 20
+	u, _ := m.run.Unpublished()
+	mm, _ := m.Update(unpubMsg{u: u})
+	mm, cmd := mm.(model).Update(keyP())
+	if cmd == nil || !mm.(model).publishing || mm.(model).confirmPublish || mm.(model).removing {
+		t.Fatal("p without pending removals starts a plain publish")
+	}
+	cmd()
+	if got, _ := os.ReadFile(args); strings.TrimSpace(string(got)) != "publish --json" {
+		t.Fatalf("no --remove expected: %q", got)
+	}
+}
+
+func TestOfflineShownInHeader(t *testing.T) {
+	t.Setenv("FAKE_DRY_OFFLINE", "1")
+	m := newModel(fakeRunner(t))
+	m.width, m.height = 100, 20
+	_, err := m.run.Unpublished()
+	if err == nil || !strings.HasPrefix(err.Error(), "offline") {
+		t.Fatalf("expected the CLI's offline error, got %v", err)
+	}
+	mm, _ := m.Update(unpubMsg{err: err})
+	v := mm.(model).View()
+	if !strings.Contains(v, "offline") || strings.Contains(v, "cannot reach") {
+		t.Fatalf("header should say offline:\n%s", v)
+	}
+}
+
+func TestChannelChangesCountAsUnpublished(t *testing.T) {
+	m := newModel(fakeRunner(t))
+	m.width, m.height = 120, 20
+	mm, _ := m.Update(unpubMsg{u: &Unpublished{Feed: []string{"cover", "title"}}})
+	if v := mm.(model).View(); !strings.Contains(v, "1 unpublished (0 new, 0 changed, 0 removed, feed: cover/title)") {
+		t.Fatalf("header missing the channel change:\n%s", v)
 	}
 }

@@ -19,7 +19,7 @@ func TestPublishTimeout(t *testing.T) {
 	r := fakeRunner(t)
 	r.PublishTimeout = 300 * time.Millisecond
 	start := time.Now()
-	_, err := r.Publish()
+	_, err := r.Publish(false)
 	if err == nil || !strings.Contains(err.Error(), "timed out") || time.Since(start) > 10*time.Second {
 		t.Fatalf("expected a timeout error, got %v after %v", err, time.Since(start))
 	}
@@ -28,7 +28,7 @@ func TestPublishTimeout(t *testing.T) {
 func TestPublishMultilineJSONError(t *testing.T) {
 	t.Setenv("FAKE_PUBLISH_MULTI", "1")
 	r := fakeRunner(t)
-	_, err := r.Publish()
+	_, err := r.Publish(false)
 	if err == nil || !strings.HasPrefix(err.Error(), "rclone failed\nline two") {
 		t.Fatalf("expected the unwrapped error text, got %v", err)
 	}

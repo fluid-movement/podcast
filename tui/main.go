@@ -123,6 +123,9 @@ type model struct {
 	own     string      // id of the render this TUI session started
 	pend    *startedMsg // a render just started, not yet seen in `podcast jobs`
 	confirm bool        // waiting for y/n to cancel a render this session did not start
+
+	confirmPublish bool // waiting for y/n to publish with --remove
+	removing       bool // the running publish was started with --remove
 }
 
 func newModel(run *Runner) model {
@@ -215,7 +218,30 @@ func (m model) startScript(args ...string) tea.Cmd {
 
 // startPublish runs `podcast publish`; the upload can take a while, so it runs as a command.
 func (m model) startPublish() tea.Cmd {
-	return func() tea.Msg { r, err := m.run.Publish(); return publishMsg{r, err} }
+	remove := m.removing
+	return func() tea.Msg { r, err := m.run.Publish(remove); return publishMsg{r, err} }
+}
+
+// beginPublish starts the publish; remove=true passes --remove after the user confirmed.
+func (m model) beginPublish(remove bool) (tea.Model, tea.Cmd) {
+	m.publishing, m.removing = true, remove
+	m.detail = ""
+	m.say("publishing ...", false)
+	return m, m.startPublish()
+}
+
+// removeQuestion asks before a publish that takes episodes out of the feed.
+func removeQuestion(removed []FeedEpisode) string {
+	names := make([]string, 0, len(removed))
+	for _, e := range removed {
+		if e.Title != "" {
+			names = append(names, e.Title)
+		} else {
+			names = append(names, e.GUID)
+		}
+	}
+	return fmt.Sprintf("publish will REMOVE %d episode(s) from the feed: %s. Continue? (y/n)",
+		len(removed), strings.Join(names, ", "))
 }
 
 func (m *model) say(s string, isErr bool) {
@@ -395,6 +421,14 @@ func (m model) onKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.say("cancel aborted", false)
 		return m, nil
 	}
+	if m.confirmPublish {
+		m.confirmPublish = false
+		if s == "y" || s == "Y" {
+			return m.beginPublish(true)
+		}
+		m.say("publish aborted", false)
+		return m, nil
+	}
 	if m.editing {
 		switch s {
 		case "enter":
@@ -467,10 +501,12 @@ func (m model) listKey(s string) (tea.Model, tea.Cmd) {
 			m.say("a publish is already running", false)
 			return m, nil
 		}
-		m.publishing = true
-		m.detail = ""
-		m.say("publishing ...", false)
-		return m, m.startPublish()
+		if m.unpub != nil && len(m.unpub.Removed) > 0 {
+			m.confirmPublish = true
+			m.say(removeQuestion(m.unpub.Removed), false)
+			return m, nil
+		}
+		return m.beginPublish(false)
 	case "g", "G":
 		if ok {
 			args := []string{"script", l.Notes}
@@ -720,6 +756,8 @@ func (m model) listView() string {
 	header := titleSt.Render("Lessons")
 	if m.unpub != nil {
 		header += "  " + m.unpubSummary()
+	} else if strings.HasPrefix(m.unpubErr, "offline") {
+		header += "  " + warnSt.Render("offline: unpublished changes unknown")
 	} else if m.unpubErr != "" {
 		header += "  " + errSt.Render(clip("unpublished changes unknown: "+m.unpubErr, m.width-10))
 	}
@@ -741,8 +779,12 @@ func (m model) unpubSummary() string {
 	if u.Count() == 0 {
 		return dimSt.Render("feed up to date")
 	}
-	return warnSt.Render(fmt.Sprintf("%d unpublished (%d new, %d changed, %d removed)  p publish",
-		u.Count(), len(u.New), len(u.Changed), len(u.Removed)))
+	feed := ""
+	if len(u.Feed) > 0 {
+		feed = ", feed: " + strings.Join(u.Feed, "/")
+	}
+	return warnSt.Render(fmt.Sprintf("%d unpublished (%d new, %d changed, %d removed%s)  p publish",
+		u.Count(), len(u.New), len(u.Changed), len(u.Removed), feed))
 }
 
 // textView shows the full text of the last long message, wrapped to the window.

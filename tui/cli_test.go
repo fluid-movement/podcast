@@ -14,7 +14,12 @@ case "$1" in
 status) echo '[{"notes":"lessons/s/01-a.md","script":null,"audio":null,"title":"A","series":"S","state":"needs-script","problems":["x"]}]' ;;
 publish)
   if [ -n "$FAKE_PUBLISH_SLEEP" ]; then sleep $FAKE_PUBLISH_SLEEP; fi
-  if [ "$2" = "--dry-run" ]; then echo '{"published":true,"new":[{"guid":"a","title":"A"}],"changed":[{"guid":"b","title":"B"}],"removed":[]}'; exit 0; fi
+  if [ -n "$FAKE_PUBLISH_ARGS" ]; then echo "$@" > "$FAKE_PUBLISH_ARGS"; fi
+  if [ "$2" = "--dry-run" ]; then
+    if [ -n "$FAKE_DRY_OFFLINE" ]; then echo '{"error": "offline: cannot reach r2:lessons"}'; exit 1; fi
+    if [ -n "$FAKE_DRY_REMOVED" ]; then echo '{"published":true,"new":[],"changed":[],"removed":[{"guid":"c","title":"Gone C"}],"feed":["cover"]}'; exit 0; fi
+    echo '{"published":true,"new":[{"guid":"a","title":"A"}],"changed":[{"guid":"b","title":"B","fields":["audio"]}],"removed":[],"feed":[]}'; exit 0
+  fi
   if [ -n "$FAKE_PUBLISH_FAIL" ]; then echo "error: rclone is not installed" >&2; exit 1; fi
   if [ -n "$FAKE_PUBLISH_MULTI" ]; then echo '{"error": "rclone failed\\nline two\\nline three"}'; exit 1; fi
   echo '{"episodes":3,"remote":"r2:lessons","feed_url":"https://x/feed.xml","published":true}' ;;
@@ -73,12 +78,23 @@ func TestStatusAndStream(t *testing.T) {
 
 func TestPublish(t *testing.T) {
 	r := fakeRunner(t)
-	res, err := r.Publish()
+	args := filepath.Join(t.TempDir(), "args")
+	t.Setenv("FAKE_PUBLISH_ARGS", args)
+	res, err := r.Publish(false)
 	if err != nil || res.Episodes != 3 || res.Remote != "r2:lessons" || res.FeedURL != "https://x/feed.xml" {
 		t.Fatalf("publish: %+v %v", res, err)
 	}
+	if got, _ := os.ReadFile(args); strings.TrimSpace(string(got)) != "publish --json" {
+		t.Fatalf("publish without removals must not pass --remove: %q", got)
+	}
+	if _, err := r.Publish(true); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(args); strings.TrimSpace(string(got)) != "publish --json --remove" {
+		t.Fatalf("publish with confirmed removals passes --remove: %q", got)
+	}
 	t.Setenv("FAKE_PUBLISH_FAIL", "1")
-	if _, err := r.Publish(); err == nil || !strings.Contains(err.Error(), "rclone is not installed") {
+	if _, err := r.Publish(false); err == nil || !strings.Contains(err.Error(), "rclone is not installed") {
 		t.Fatalf("expected the CLI's error message, got %v", err)
 	}
 }

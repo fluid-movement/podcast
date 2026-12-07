@@ -1,4 +1,7 @@
-"""Feed building and publishing: contents, stable GUID/pubDate, upload order. No network."""
+"""Publish and feed: contents, the live feed as the only state, the protocol steps, guards. No network.
+
+Real rclone against a local folder (the bucket prefix); fake MP3s; failures are injected by skipping an rclone step.
+"""
 
 from __future__ import annotations
 
@@ -15,21 +18,26 @@ import yaml
 from typer.testing import CliRunner
 
 from podcasts import feed as feed_mod
+from podcasts import publish as publish_mod
+from podcasts import remote as remote_mod
 from podcasts.cli import app
 from audio_helpers import drop_audio, put_audio
 from podcasts.project import Lesson, _slug, check_lesson
 
 runner = CliRunner()
 ITUNES = "{http://www.itunes.com/dtds/podcast-1.0.dtd}"
+PUBNS = "{" + feed_mod.PUB_NS + "}"
 T0 = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
 PREFIX = "https://pub-x.r2.dev/"
+needs_rclone = pytest.mark.skipif(not shutil.which("rclone"), reason="rclone not installed")
 
 
-def _lesson(root: Path, slug: str, title: str, episode: int, audio: bytes, extra: str = "") -> Lesson:
+def _lesson(root: Path, slug: str, title: str, episode: int, audio: bytes, extra: str = "",
+            series: str = "Elasticsearch") -> Lesson:
     d = root / "lessons" / "es"
     d.mkdir(parents=True, exist_ok=True)
     notes = d / f"{slug}.md"
-    notes.write_text(f'---\nid: elasticsearch-{_slug(slug)}\ntitle: "{title}"\nseries: Elasticsearch\nepisode: {episode}\n{extra}---\n\nNotes & <more>.\n')
+    notes.write_text(f'---\nid: {_slug(series)}-{_slug(slug)}\ntitle: "{title}"\nseries: {series}\nepisode: {episode}\n{extra}---\n\nNotes & <more>.\n')
     (d / f"{slug}.script.md").write_text("## Finding documents\n\nHello there.\n\n## Scoring\n\nMore speech.\n")
     lesson = Lesson.load(notes)
     put_audio(lesson, audio)
@@ -57,24 +65,92 @@ def project(tmp_path, monkeypatch):
     return tmp_path
 
 
-def _build(root: Path, now=T0) -> dict:
+def _local_remote(root: Path) -> Path:
+    dest = root.parent / (root.name + "-bucket")
+    dest.mkdir(exist_ok=True)
+    _edit_config(root, remote=str(dest))
+    return dest
+
+
+def _publish(root: Path, now=T0, remove: bool = False) -> dict:
     cfg = yaml.safe_load((root / "podcast.yaml").read_text())
-    return feed_mod.build_site(root, cfg, now=now)
+    return publish_mod.publish(root, cfg, now=now, remove=remove)
 
 
-def _items(root: Path) -> dict[str, ET.Element]:
-    tree = ET.parse(root / "site" / "feed.xml")
-    return {i.findtext("guid"): i for i in tree.getroot().iter("item")}
+def _dry(root: Path) -> dict:
+    cfg = yaml.safe_load((root / "podcast.yaml").read_text())
+    return publish_mod.dry_run(root, cfg)
 
 
+def _live(dest: Path) -> ET.Element:
+    return ET.parse(dest / "feed.xml").getroot()
+
+
+def _items(dest: Path) -> dict[str, ET.Element]:
+    return {i.findtext("guid"): i for i in _live(dest).iter("item")}
+
+
+def _files(dest: Path) -> set[str]:
+    return {p.relative_to(dest).as_posix() for p in dest.rglob("*") if p.is_file()}
+
+
+def _enclosure_key(item: ET.Element) -> str:
+    return unquote(item.find("enclosure").get("url").removeprefix(PREFIX))
+
+
+def _retired(dest: Path) -> dict[str, str]:
+    return {e.get("key"): e.get("at") for e in _live(dest).iter(PUBNS + "retired")}
+
+
+def _complete(dest: Path) -> bool:
+    """Every enclosure and the cover of the live feed exist in the bucket."""
+    root = _live(dest)
+    urls = [e.get("url") for e in root.iter("enclosure")] + [root.find("channel/" + ITUNES + "image").get("href")]
+    return all((dest / unquote(u.removeprefix(PREFIX))).is_file() for u in urls)
+
+
+class Inject:
+    """Replace subprocess.run: rclone commands matching (operation, target) are skipped and report failure."""
+
+    def __init__(self, monkeypatch, op: str | None = None, target: str = "", nth: int = 0,
+                 stderr: str = "injected failure"):
+        self.op, self.target, self.nth, self.stderr = op, target, nth, stderr
+        self.calls: list[list[str]] = []
+        self.skipped: list[list[str]] = []
+        self.matches = 0
+        self.real = subprocess.run
+        monkeypatch.setattr(subprocess, "run", self)
+
+    def __call__(self, cmd, **kw):
+        if cmd[0] != "rclone":
+            return self.real(cmd, **kw)
+        self.calls.append(cmd)
+        if self.op and cmd[1] == self.op and self.target in (cmd[3] if cmd[1] == "copyto" else cmd[-1]):
+            self.matches += 1
+            if self.matches == self.nth + 1:
+                self.skipped.append(cmd)
+                return subprocess.CompletedProcess(cmd, 1, "", self.stderr)  # the step itself never runs
+        return self.real(cmd, **kw)
+
+    def ops(self) -> list[str]:
+        return [c[1] for c in self.calls]
+
+    def undo(self, monkeypatch):
+        monkeypatch.setattr(subprocess, "run", self.real)
+
+
+# ---------- feed contents ----------
+
+@needs_rclone
 def test_feed_contents(project):
+    dest = _local_remote(project)
     _lesson(project, "01-find", "How Elasticsearch finds your documents", 1, b"audio-one",
             "description: A tour & <overview>.\n")
     _lesson(project, "02-score", "Scoring", 2, b"audio-two")
-    summary = _build(project)
+    summary = _publish(project)
     assert summary["episodes"] == 2 and summary["feed_url"] == PREFIX + "feed.xml"
 
-    root = ET.parse(project / "site" / "feed.xml").getroot()
+    root = _live(dest)
     assert root.tag == "rss" and root.get("version") == "2.0"
     ch = root.find("channel")
     assert ch.findtext("title") == "My <Lessons> & more"
@@ -85,113 +161,121 @@ def test_feed_contents(project):
     cover = ch.find(ITUNES + "image").get("href")
     assert cover.startswith(PREFIX + "cover-") and ch.findtext("image/url") == cover
 
-    items = _items(project)
+    items = _items(dest)
     one = items["elasticsearch-01-find"]
     assert one.findtext("title") == "Elasticsearch 1: How Elasticsearch finds your documents"
     assert one.findtext("description") == "A tour & <overview>."
     enc = one.find("enclosure")
     assert enc.get("type") == "audio/mpeg" and enc.get("length") == str(len(b"audio-one"))
     assert enc.get("url").startswith(PREFIX + "episodes/elasticsearch-01-find-")
-    assert (project / "site" / enc.get("url").removeprefix(PREFIX)).read_bytes() == b"audio-one"
+    assert (dest / _enclosure_key(one)).read_bytes() == b"audio-one"
     assert one.findtext(ITUNES + "duration") == "0:12:34"
     assert one.find("guid").get("isPermaLink") == "false"
     # no description key: the script's chapter headings
     assert items["elasticsearch-02-score"].findtext("description") == "In this episode: Finding documents, Scoring"
     # the cover is square and big enough
     from PIL import Image
-    w, h = Image.open(project / "site" / cover.removeprefix(PREFIX)).size
+    w, h = Image.open(dest / cover.removeprefix(PREFIX)).size
     assert w == h >= 1400
+    # the live feed is the only state: nothing else in the bucket, no local copy or site/ folder
+    assert _files(dest) == {"feed.xml", cover.removeprefix(PREFIX), _enclosure_key(one),
+                            _enclosure_key(items["elasticsearch-02-score"])}
+    assert not (project / "site").exists() and not (project / ".published.json").exists()
 
 
-def test_outdated_lessons_stay_in_feed_without_mp3_they_do_not(project):
+@needs_rclone
+def test_enclosures_upload_straight_from_episodes_and_feed_has_no_cache(project, monkeypatch):
+    dest = _local_remote(project)
+    lesson = _lesson(project, "01-find", "A", 1, b"a")
+    inject = Inject(monkeypatch)
+    _publish(project)
+    puts = [c for c in inject.calls if c[1] == "copyto"]
+    audio = [c for c in puts if c[3].startswith(str(dest / "episodes"))]
+    assert len(audio) == 1 and Path(audio[0][2]).parent == project / "episodes"
+    assert Path(audio[0][2]).name.startswith(f"{lesson.id}.") and audio[0][2].endswith(".mp3")
+    feed_put = [c for c in puts if c[3].endswith("/feed.xml")][-1]
+    assert ["--header-upload", "Cache-Control: no-cache"] == feed_put[4:6]
+    assert feed_put == puts[-1]  # the feed goes last, after every object it references
+
+
+def test_outdated_lessons_stay_in_the_feed_with_their_current_mp3(project):
+    dest = _local_remote(project)
     _lesson(project, "01-find", "A", 1, b"a")
     stale = _lesson(project, "02-score", "B", 2, b"b")
-    before = _build(project)
-    guid_before = set(_items(project))
+    _publish(project)
     stale.script_path.write_text("## Changed\n\nNow different.\n")  # audio no longer matches the script
     cfg = yaml.safe_load((project / "podcast.yaml").read_text())
     cfg["audio"] = {**(cfg.get("audio") or {}), "artist": "Someone else"}  # global audio change
     (project / "podcast.yaml").write_text(yaml.safe_dump(cfg))
-    summary = _build(project)
-    assert summary["episodes"] == 2 and set(_items(project)) == guid_before
-    states = {i["guid"]: i["state"] for i in summary["items"]}
-    assert states["elasticsearch-02-score"] == "audio-outdated" and before["episodes"] == 2
-    drop_audio(stale)  # no MP3: not in the feed
-    assert set(_items_after(project)) == {"elasticsearch-01-find"}
-    stale.notes.unlink()
-    stale.script_path.unlink()
-    assert set(_items_after(project)) == {"elasticsearch-01-find"}
+    _publish(project, now=T0 + timedelta(days=1))
+    assert set(_items(dest)) == {"elasticsearch-01-find", "elasticsearch-02-score"} and _complete(dest)
 
 
-def _items_after(root: Path):
-    _build(root)
-    return _items(root)
+def test_outdated_and_never_published_mp3_is_shipped(project):
+    dest = _local_remote(project)
+    lesson = _lesson(project, "01-find", "A", 1, b"first render")
+    lesson.script_path.write_text("## Changed\n\nNow different.\n")  # outdated before it was ever published
+    assert Lesson.load(lesson.notes) and lesson_state(lesson) == "audio-outdated"
+    _publish(project)
+    item = _items(dest)["elasticsearch-01-find"]
+    assert (dest / _enclosure_key(item)).read_bytes() == b"first render"
+
+
+def lesson_state(lesson: Lesson) -> str:
+    from podcasts.project import lesson_status
+    return lesson_status(Lesson.load(lesson.notes))["state"]
+
+
+def test_live_lesson_without_mp3_keeps_live_item_verbatim(project):
+    dest = _local_remote(project)
+    lesson = _lesson(project, "01-find", "A", 1, b"a")
+    _publish(project)
+    before = ET.tostring(_items(dest)["elasticsearch-01-find"])
+    drop_audio(lesson)
+    out = _publish(project, now=T0 + timedelta(days=3))
+    assert ET.tostring(_items(dest)["elasticsearch-01-find"]) == before and out["pruned"] == []
+    assert _complete(dest)
 
 
 def test_control_characters_and_self_link(project):
+    dest = _local_remote(project)
     _lesson(project, "01-find", "Bad\\x0bTitle\\x01", 1, b"a")
-    _build(project)  # parses below
-    tree = ET.parse(project / "site" / "feed.xml")
-    link = tree.getroot().find("channel/{http://www.w3.org/2005/Atom}link")
+    _publish(project)
+    link = _live(dest).find("channel/{http://www.w3.org/2005/Atom}link")
     assert link.get("rel") == "self" and link.get("href") == PREFIX + "feed.xml"
-    assert "BadTitle" in _items(project)["elasticsearch-01-find"].findtext("title")
+    assert "BadTitle" in _items(dest)["elasticsearch-01-find"].findtext("title")
 
 
 def test_url_path_encodes_segments():
-    assert feed_mod.url_path("episodes/a b/c?d#e&f-\u00e9.mp3") == "episodes/a%20b/c%3Fd%23e%26f-%C3%A9.mp3"
+    assert feed_mod.url_path("episodes/a b/c?d#e&f-é.mp3") == "episodes/a%20b/c%3Fd%23e%26f-%C3%A9.mp3"
+
+
+def test_key_of_url_follows_the_path_below_base_url():
+    assert feed_mod.key_of_url("https://h/feed/episodes/a%20b.mp3", "https://h/feed") == "episodes/a b.mp3"
+    assert feed_mod.key_of_url("https://other/episodes/x.mp3", "https://h") == "episodes/x.mp3"
+    assert feed_mod.key_of_url("https://h/elsewhere/x.mp3", "https://h/feed") is None
 
 
 def test_unreadable_mp3_names_the_lesson(project, monkeypatch):
+    _local_remote(project)
     _lesson(project, "01-find", "A", 1, b"a")
 
     def boom(p):
         raise feed_mod.FeedError(f"cannot read the duration of {p.name} with ffprobe: bad")
     monkeypatch.setattr(feed_mod, "probe_duration", boom)
-    res = runner.invoke(app, ["feed"])
+    res = runner.invoke(app, ["publish"])
     assert res.exit_code == 1 and "01-find.md" in res.output and "Traceback" not in res.output
-
-
-@pytest.mark.skipif(not shutil.which("rclone"), reason="rclone not installed")
-def test_rerender_keeps_guid_and_pubdate_but_changes_url(project):
-    dest = _local_remote(project)
-    lesson = _lesson(project, "01-find", "A", 1, b"first")
-    _publish(project)
-    before = _items(project)["elasticsearch-01-find"]
-    old_url = before.find("enclosure").get("url")
-
-    # re-render: new audio, same lesson; a new lesson appears later
-    put_audio(lesson, b"second render")
-    _lesson(project, "02-score", "B", 2, b"b")
-    _publish(project, now=T0 + timedelta(days=3))
-    items = _items(project)
-    after = items["elasticsearch-01-find"]
-    assert after.findtext("guid") == before.findtext("guid")
-    assert after.findtext("pubDate") == before.findtext("pubDate")
-    assert after.find("enclosure").get("url") != old_url
-    assert items["elasticsearch-02-score"].findtext("pubDate") != after.findtext("pubDate")
-    # the superseded audio is gone from site/
-    assert not (project / "site" / old_url.removeprefix(PREFIX)).exists()
-    # the manifest is in the bucket, cached in the gitignored site/ folder
-    assert "site/" in (Path(__file__).parents[1] / ".gitignore").read_text()
-    assert (project / "site" / ".published.json").exists() and (dest / ".published.json").exists()
-
-
-def test_new_batch_orders_by_episode(project):
-    _lesson(project, "02-score", "B", 2, b"b")
-    _lesson(project, "01-find", "A", 1, b"a")
-    _build(project)
-    titles = [i.findtext("title") for i in ET.parse(project / "site" / "feed.xml").getroot().iter("item")]
-    assert titles == ["Elasticsearch 2: B", "Elasticsearch 1: A"]  # newest first, episode 1 published first
 
 
 def test_custom_cover(project):
     from PIL import Image
+    dest = _local_remote(project)
     Image.new("RGB", (1400, 1400), "red").save(project / "mine.png")
     _edit_config(project, cover="mine.png")
     _lesson(project, "01-find", "A", 1, b"a")
-    _build(project)
-    covers = list((project / "site").glob("cover-*"))
-    assert len(covers) == 1 and Image.open(covers[0]).getpixel((5, 5)) == (255, 0, 0)
+    _publish(project)
+    covers = [f for f in _files(dest) if f.startswith("cover-")]
+    assert len(covers) == 1 and Image.open(dest / covers[0]).getpixel((5, 5)) == (255, 0, 0)
 
 
 def test_check_validates_publish_and_description(project):
@@ -206,97 +290,383 @@ def test_check_validates_publish_and_description(project):
         assert needle in text
 
 
-def test_feed_command_json_and_missing_base_url(project):
-    _lesson(project, "01-find", "A", 1, b"a")
-    res = runner.invoke(app, ["feed", "--json"])
-    assert res.exit_code == 0, res.output
-    assert json.loads(res.stdout)["episodes"] == 1
-
-    _edit_config(project, base_url=None)
+def test_feed_command_is_gone(project):
     res = runner.invoke(app, ["feed"])
-    assert res.exit_code == 1 and "publish.base_url" in res.output and "README" in res.output
+    assert res.exit_code != 0 and "No such command" in res.output
 
 
-class FakeRclone:
-    def __init__(self, fail_on: int | None = None):
-        self.calls: list[list[str]] = []
-        self.envs: list[dict | None] = []
-        self.fail_on = fail_on
+# ---------- protocol ----------
 
-    def __call__(self, cmd, **kw):
-        if cmd[0] != "rclone":
-            return subprocess.run(cmd, **kw)
-        self.calls.append(cmd)
-        self.envs.append(kw.get("env"))
-        return subprocess.CompletedProcess(cmd, 1 if self.fail_on == len(self.calls) else 0, "", "boom")
+@needs_rclone
+def test_protocol_order_on_first_publish_and_on_an_update(project, monkeypatch):
+    dest = _local_remote(project)
+    lesson = _lesson(project, "01-find", "A", 1, b"first")
+    inject = Inject(monkeypatch)
+    _publish(project)
+    kinds = [(c[1], Path(c[3]).name if c[1] == "copyto" else "") for c in inject.calls]
+    # list, cover, an empty feed (nothing to lose on interruption), audio, the feed last; no cat, no delete
+    assert [k[0] for k in kinds] == ["lsjson", "copyto", "copyto", "copyto", "copyto"]
+    assert kinds[1][1].startswith("cover-") and kinds[2][1] == "feed.xml"
+    assert kinds[3][1].startswith("elasticsearch-01-find-") and kinds[4][1] == "feed.xml"
+
+    put_audio(lesson, b"second")
+    inject.calls.clear()
+    _publish(project, now=T0 + timedelta(days=1))
+    assert [c[1] for c in inject.calls] == ["lsjson", "cat", "copyto", "copyto"]  # superseded audio is not deleted yet
+    assert _complete(dest) and len(_retired(dest)) == 1
 
 
-def test_publish_uploads_audio_before_feed(project, monkeypatch):
+@needs_rclone
+def test_rerender_keeps_guid_and_pubdate_changes_url_and_old_object_waits_seven_days(project):
+    dest = _local_remote(project)
+    lesson = _lesson(project, "01-find", "A", 1, b"first")
+    _publish(project)
+    before = _items(dest)["elasticsearch-01-find"]
+    old_key = _enclosure_key(before)
+
+    put_audio(lesson, b"second render")
+    _lesson(project, "02-score", "B", 2, b"b")
+    _publish(project, now=T0 + timedelta(days=3))
+    items = _items(dest)
+    after = items["elasticsearch-01-find"]
+    assert after.findtext("pubDate") == before.findtext("pubDate")
+    assert _enclosure_key(after) != old_key
+    assert items["elasticsearch-02-score"].findtext("pubDate") != after.findtext("pubDate")
+    assert old_key in _files(dest) and list(_retired(dest)) == [old_key]  # apps may still hold the old feed
+
+    _publish(project, now=T0 + timedelta(days=3, hours=167))   # 6 days 23 hours after it was retired
+    assert old_key in _files(dest)
+    _publish(project, now=T0 + timedelta(days=10))             # 7 days after
+    assert old_key not in _files(dest) and not _retired(dest) and _complete(dest)
+
+
+@needs_rclone
+def test_leftovers_of_a_failed_publish_and_foreign_objects_are_pruned_by_listing(project):
+    dest = _local_remote(project)
     _lesson(project, "01-find", "A", 1, b"a")
-    fake = FakeRclone()
-    monkeypatch.setattr(feed_mod.subprocess, "run", fake)
-    monkeypatch.setattr(feed_mod.shutil, "which", lambda n: "/usr/bin/" + n)
+    _publish(project)
+    (dest / "episodes" / "left-over-0123456789.mp3").write_bytes(b"x")  # uploaded, never referenced
+    (dest / "notes.txt").write_text("under the prefix, so ours to prune")
+    out = _publish(project, now=T0 + timedelta(minutes=1))
+    assert sorted(out["pruned"]) == ["episodes/left-over-0123456789.mp3", "notes.txt"]
+    assert _complete(dest) and "notes.txt" not in _files(dest)
+
+
+@needs_rclone
+def test_old_cover_is_retired_too(project):
+    dest = _local_remote(project)
+    _lesson(project, "01-find", "A", 1, b"a")
+    _publish(project)
+    cover = next(f for f in _files(dest) if f.startswith("cover-"))
+    _edit_config(project, title="Another title")
+    _publish(project, now=T0 + timedelta(days=1))
+    assert cover in _files(dest) and cover in _retired(dest)
+    _publish(project, now=T0 + timedelta(days=8, minutes=1))
+    assert cover not in _files(dest)
+
+
+@needs_rclone
+def test_new_batch_gets_now_plus_i_seconds_in_series_order(project):
+    dest = _local_remote(project)
+    _lesson(project, "02-score", "B", 2, b"b")
+    _lesson(project, "01-find", "A", 1, b"a")
+    _lesson(project, "01-k", "K", 1, b"k", series="Kafka")
+    _publish(project)
+    dates = {g: datetime.strptime(i.findtext("pubDate"), "%a, %d %b %Y %H:%M:%S %z") for g, i in _items(dest).items()}
+    assert dates["elasticsearch-01-find"] == T0
+    assert dates["elasticsearch-02-score"] == T0 + timedelta(seconds=1)
+    assert dates["kafka-01-k"] == T0 + timedelta(seconds=2)
+    titles = [i.findtext("title") for i in _live(dest).iter("item")]
+    assert titles == ["Kafka 1: K", "Elasticsearch 2: B", "Elasticsearch 1: A"]  # newest first
+
+
+@needs_rclone
+def test_publish_refuses_when_the_newest_live_date_is_far_in_the_future(project):
+    dest = _local_remote(project)
+    _lesson(project, "01-find", "A", 1, b"a")
+    _publish(project)
+    text = (dest / "feed.xml").read_text()
+    date = _items(dest)["elasticsearch-01-find"].findtext("pubDate")
+    from email.utils import format_datetime
+    files = _files(dest)
+    (dest / "feed.xml").write_text(text.replace(date, format_datetime(T0 + timedelta(days=1, hours=1))))
+    with pytest.raises(feed_mod.FeedError, match="ahead"):
+        _publish(project)
+    assert _files(dest) == files
+    (dest / "feed.xml").write_text(text.replace(date, format_datetime(T0 + timedelta(hours=23))))
+    _publish(project)  # a day ahead at most is fine
+
+
+@needs_rclone
+def test_dates_of_live_episodes_come_from_the_live_feed(project):
+    dest = _local_remote(project)
+    _lesson(project, "01-find", "A", 1, b"a")
+    _publish(project)
+    first = _items(dest)["elasticsearch-01-find"].findtext("pubDate")
+    _lesson(project, "02-score", "B", 2, b"b")
+    _publish(project, now=T0 + timedelta(days=9))
+    items = _items(dest)
+    assert items["elasticsearch-01-find"].findtext("pubDate") == first
+    assert items["elasticsearch-02-score"].findtext("pubDate") != first
+
+
+# ---------- what lsjson says ----------
+
+@needs_rclone
+def test_lsjson_failure_refuses_and_changes_nothing(project, monkeypatch):
+    dest = _local_remote(project)
+    _lesson(project, "01-find", "A", 1, b"a")
+    inject = Inject(monkeypatch, "lsjson")
     res = runner.invoke(app, ["publish", "--json"])
+    assert res.exit_code == 1 and "injected failure" in json.loads(res.stdout)["error"]
+    assert inject.ops() == ["lsjson"] and not _files(dest)
+
+
+@needs_rclone
+def test_missing_prefix_refuses_instead_of_assuming_a_first_publish(project):
+    _local_remote(project)
+    _edit_config(project, remote=str(project / "does-not-exist"))
+    _lesson(project, "01-find", "A", 1, b"a")
+    res = runner.invoke(app, ["publish", "--json"])
+    assert res.exit_code == 1 and "lsjson" in json.loads(res.stdout)["error"]
+
+
+@needs_rclone
+def test_empty_prefix_is_a_first_publish(project):
+    dest = _local_remote(project)
+    _lesson(project, "01-find", "A", 1, b"a")
+    assert _dry(project)["published"] is False
+    _publish(project)
+    assert "feed.xml" in _files(dest)
+
+
+@needs_rclone
+def test_feed_lost_with_episode_objects_refuses_and_a_restored_feed_keeps_dates(project):
+    dest = _local_remote(project)
+    _lesson(project, "01-find", "A", 1, b"a")
+    _publish(project)
+    saved = (dest / "feed.xml").read_bytes()
+    first = _items(dest)["elasticsearch-01-find"].findtext("pubDate")
+    (dest / "feed.xml").unlink()
+    before = _files(dest)
+    res = runner.invoke(app, ["publish", "--json"])
+    assert res.exit_code == 1 and "feed lost" in json.loads(res.stdout)["error"]
+    assert _files(dest) == before  # nothing uploaded, nothing deleted
+    (dest / "feed.xml").write_bytes(saved)
+    _publish(project, now=T0 + timedelta(days=30))
+    assert _items(dest)["elasticsearch-01-find"].findtext("pubDate") == first
+
+
+@needs_rclone
+@pytest.mark.parametrize("bad, needle", [
+    ("<rss><broken", "cannot be parsed"),
+    ("<html/>", "not an RSS feed"),
+    ("<rss><channel><item><guid>g</guid></item></channel></rss>", "no usable guid and pubDate"),
+    ("<rss><channel><item><guid>g</guid><pubDate>yesterday</pubDate></item></channel></rss>", "no usable guid"),
+    ("<rss><channel><item><guid>g</guid><pubDate>Thu, 01 Jan 2026 12:00:00 GMT</pubDate></item>"
+     "<item><guid>g</guid><pubDate>Thu, 01 Jan 2026 12:00:00 GMT</pubDate></item></channel></rss>", "twice"),
+])
+def test_unusable_live_feed_refuses(project, bad, needle):
+    dest = _local_remote(project)
+    _lesson(project, "01-find", "A", 1, b"a")
+    (dest / "feed.xml").write_text(bad)
+    res = runner.invoke(app, ["publish", "--json"])
+    assert res.exit_code == 1 and needle in json.loads(res.stdout)["error"]
+    assert (dest / "feed.xml").read_text() == bad and _files(dest) == {"feed.xml"}
+
+
+# ---------- lessons that are gone ----------
+
+@needs_rclone
+def test_removed_lessons_leave_the_feed_only_with_remove(project):
+    dest = _local_remote(project)
+    _lesson(project, "01-find", "A", 1, b"a")
+    gone = _lesson(project, "02-score", "B", 2, b"b")
+    _publish(project)
+    gone.notes.unlink()
+    gone.script_path.unlink()
+    live = (dest / "feed.xml").read_bytes()
+
+    res = runner.invoke(app, ["publish", "--json"])
+    err = json.loads(res.stdout)["error"]
+    assert res.exit_code == 1 and "elasticsearch-02-score" in err and "--remove" in err
+    assert (dest / "feed.xml").read_bytes() == live
+    assert _dry(project)["removed"] == [{"guid": "elasticsearch-02-score", "title": "Elasticsearch 2: B"}]
+
+    res = runner.invoke(app, ["publish", "--remove", "--json"])
     assert res.exit_code == 0, res.output
-    out = json.loads(res.stdout)
-    assert out["published"] and out["remote"] == "r2:lessons"
-    fetch, _feedfetch, copy, feed, manifest = fake.calls
-    assert fetch[1] == "copyto" and fetch[2] == "r2:lessons/.published.json"
-    assert copy[1] == "copy" and copy[3] == "r2:lessons" and "--checksum" in copy and "--files-from" in copy
-    assert feed[1] == "copyto" and feed[2].endswith("site/feed.xml") and feed[3] == "r2:lessons/feed.xml"
-    assert manifest[3] == "r2:lessons/.published.json"
-    assert out["episodes"] == 1 and out["new_episodes"] == 1 and out["updated_episodes"] == 0
-    assert out["pruned"] == [] and out["feed_url"] == PREFIX + "feed.xml"
+    assert set(_items(dest)) == {"elasticsearch-01-find"} and _complete(dest)
+
+
+# ---------- failures at each rclone step ----------
+
+STEPS = [("lsjson", "", 0), ("cat", "", 0), ("copyto", "episodes/", 0), ("copyto", "cover-", 0),
+         ("copyto", "feed.xml", 0), ("deletefile", "", 0)]
+
+
+@needs_rclone
+@pytest.mark.parametrize("op, target, nth", STEPS)
+def test_interrupted_publish_leaves_a_complete_feed_and_the_retry_repairs(project, monkeypatch, op, target, nth):
+    dest = _local_remote(project)
+    lesson = _lesson(project, "01-find", "A", 1, b"first")
+    _publish(project)
+    (dest / "episodes" / "stray-0123456789.mp3").write_bytes(b"x")  # something to delete in the last step
+    old_feed = (dest / "feed.xml").read_bytes()
+    put_audio(lesson, b"second render")
+    _lesson(project, "02-score", "B", 2, b"b")
+    _edit_config(project, title="Another title")  # a new cover is uploaded as well
+    inject = Inject(monkeypatch, op, target, nth)
+    with pytest.raises(feed_mod.FeedError, match="injected failure"):
+        _publish(project, now=T0 + timedelta(days=1))
+    assert len(inject.skipped) == 1
+    assert _complete(dest)  # previous or new feed, either way every enclosure exists
+    assert ((dest / "feed.xml").read_bytes() == old_feed) == (op != "deletefile")  # the new feed is live only after its PUT
+    inject.undo(monkeypatch)
+    out = _publish(project, now=T0 + timedelta(days=2))
+    assert set(_items(dest)) == {"elasticsearch-01-find", "elasticsearch-02-score"} and _complete(dest)
+    assert "episodes/stray-0123456789.mp3" not in _files(dest) and out["published"]
+
+
+@needs_rclone
+@pytest.mark.parametrize("op, target, nth", [("lsjson", "", 0), ("copyto", "feed.xml", 0), ("copyto", "episodes/", 0),
+                                              ("copyto", "cover-", 0), ("copyto", "feed.xml", 1)])
+def test_interrupted_first_publish_is_repaired_by_the_next(project, monkeypatch, op, target, nth):
+    dest = _local_remote(project)
+    _lesson(project, "01-find", "A", 1, b"a")
+    inject = Inject(monkeypatch, op, target, nth)
+    with pytest.raises(feed_mod.FeedError, match="injected failure"):
+        _publish(project)
+    assert not (dest / "feed.xml").exists() or _complete(dest)
+    inject.undo(monkeypatch)
+    _publish(project)  # never "feed lost": a first publish puts an empty feed live before any audio
+    assert set(_items(dest)) == {"elasticsearch-01-find"} and _complete(dest)
+
+
+# ---------- dry run ----------
+
+@needs_rclone
+def test_dry_run_reports_new_changed_removed_against_the_live_feed(project):
+    dest = _local_remote(project)
+    a = _lesson(project, "01-find", "A", 1, b"a")
+    b = _lesson(project, "02-score", "B", 2, b"b")
+    out = json.loads(runner.invoke(app, ["publish", "--dry-run", "--json"]).stdout)
+    assert out["published"] is False and [e["guid"] for e in out["new"]] == ["elasticsearch-01-find",
+                                                                             "elasticsearch-02-score"]
+    assert not _files(dest)  # nothing uploaded
+
+    _publish(project)
+    empty = {"published": True, "new": [], "changed": [], "removed": [], "feed": []}
+    assert _dry(project) == empty  # no unpublished changes right after a publish
+
+    put_audio(a, b"a re-rendered")
+    b.notes.unlink()
+    b.script_path.unlink()
+    _lesson(project, "03-new", "C", 3, b"c")
+    out = json.loads(runner.invoke(app, ["publish", "--dry-run", "--json"]).stdout)
+    assert out["changed"] == [{"guid": "elasticsearch-01-find", "title": "Elasticsearch 1: A", "fields": ["audio"]}]
+    assert [e["guid"] for e in out["new"]] == ["elasticsearch-03-new"]
+    assert [e["guid"] for e in out["removed"]] == ["elasticsearch-02-score"]
+
+
+@needs_rclone
+def test_dry_run_sees_title_description_and_cover_changes(project):
+    _local_remote(project)
+    lesson = _lesson(project, "01-find", "A", 1, b"a")
+    _publish(project)
+    text = lesson.notes.read_text()
+    lesson.notes.write_text(text.replace('title: "A"', 'title: "A better title"')
+                            .replace("episode: 1\n", "episode: 1\ndescription: New words\n"))
+    changed = _dry(project)["changed"]
+    assert changed[0]["fields"] == ["title", "description"]
+    _publish(project, now=T0 + timedelta(days=1))
+    assert _dry(project)["changed"] == []
+
+    _edit_config(project, title="Another title")  # the generated cover carries the title
+    out = _dry(project)
+    assert "cover" in out["feed"] and "title" in out["feed"] and not out["changed"]
+    _publish(project, now=T0 + timedelta(days=2))
+    assert _dry(project)["feed"] == []
+
+
+def test_dry_run_offline_is_a_clear_error(project, monkeypatch):
+    _local_remote(project)
+    _lesson(project, "01-find", "A", 1, b"a")
+    Inject(monkeypatch, "lsjson", stderr="dial tcp: lookup x.r2.cloudflarestorage.com: no such host")
+    res = runner.invoke(app, ["publish", "--dry-run", "--json"])
+    assert res.exit_code == 1 and json.loads(res.stdout)["error"].startswith("offline")
+    Inject(monkeypatch, "lsjson", stderr="AccessDenied: bad key")
+    res = runner.invoke(app, ["publish", "--dry-run", "--json"])
+    assert res.exit_code == 1 and not json.loads(res.stdout)["error"].startswith("offline")
+
+
+def test_dry_run_never_runs_ffprobe(project, monkeypatch):
+    _local_remote(project)
+    _lesson(project, "01-find", "A", 1, b"a")
+
+    def boom(path):
+        raise AssertionError("ffprobe must not run for a dry run")
+
+    monkeypatch.setattr(feed_mod, "probe_duration", boom)
+    assert len(_dry(project)["new"]) == 1
+
+
+# ---------- guards ----------
+
+@needs_rclone
+def test_publish_refuses_on_check_problems_and_duplicate_ids(project):
+    dest = _local_remote(project)
+    _lesson(project, "01-find", "A", 1, b"a")
+    twin = _lesson(project, "02-twin", "B", 2, b"b")
+    twin.notes.write_text(twin.notes.read_text().replace("elasticsearch-02-twin", "elasticsearch-01-find"))
+    res = runner.invoke(app, ["publish", "--json"])
+    assert res.exit_code == 1 and "elasticsearch-01-find" in json.loads(res.stdout)["error"]
+    twin.notes.write_text(twin.notes.read_text().replace("elasticsearch-01-find", "elasticsearch-02-twin")
+                          .replace('title: "B"', "title: "))
+    res = runner.invoke(app, ["publish", "--json"])
+    assert res.exit_code == 1 and "title" in json.loads(res.stdout)["error"]
+    assert not _files(dest)
+
+
+@needs_rclone
+def test_second_concurrent_publish_fails_fast(project):
+    dest = _local_remote(project)
+    _lesson(project, "01-find", "A", 1, b"a")
+    with publish_mod.publish_lock(str(dest)):
+        res = runner.invoke(app, ["publish", "--json"])
+        assert res.exit_code == 1 and "publish already running" in json.loads(res.stdout)["error"]
+        assert not _files(dest)
+    assert runner.invoke(app, ["publish"]).exit_code == 0  # released afterwards
+
+
+def test_lock_is_keyed_by_the_resolved_prefix(tmp_path):
+    (tmp_path / "b").mkdir()
+    a = publish_mod.lock_path(str(tmp_path / "b"))
+    assert a == publish_mod.lock_path(str(tmp_path / "x" / ".." / "b"))
+    assert a != publish_mod.lock_path("r2:lessons") != publish_mod.lock_path("r2:lessons/feed")
 
 
 def test_publish_failures_are_clear(project, monkeypatch):
     _lesson(project, "01-find", "A", 1, b"a")
-    monkeypatch.setattr(feed_mod.shutil, "which", lambda n: None)
+    monkeypatch.setattr(shutil, "which", lambda n: None)
     res = runner.invoke(app, ["publish"])
     assert res.exit_code == 1 and "rclone is not installed" in res.output
-    assert not (project / "site").exists()  # nothing is built when the setup is incomplete
-
-    monkeypatch.setattr(feed_mod.shutil, "which", lambda n: "/usr/bin/" + n)
+    monkeypatch.setattr(shutil, "which", lambda n: "/usr/bin/" + n)
     _edit_config(project, remote=None)
     res = runner.invoke(app, ["publish"])
     assert res.exit_code == 1 and "publish.remote" in res.output and "README" in res.output
-
     _edit_config(project, remote="r2:lessons", base_url=None)
     res = runner.invoke(app, ["publish"])
     assert res.exit_code == 1 and "publish.base_url" in res.output
 
-    _edit_config(project, base_url=PREFIX)
-    fake = FakeRclone(fail_on=3)
-    monkeypatch.setattr(feed_mod.subprocess, "run", fake)
-    res = runner.invoke(app, ["publish"])
-    assert res.exit_code == 1 and "rclone failed" in res.output and "boom" in res.output
-    assert len(fake.calls) == 3  # feed.xml is not uploaded after a failed audio upload
-    assert not (project / "site" / ".published.json").exists()  # a failed upload records no dates
 
-
-@pytest.mark.skipif(not shutil.which("rclone"), reason="rclone not installed")
-def test_publish_to_local_rclone_destination(project, tmp_path_factory):
-    dest = tmp_path_factory.mktemp("bucket")
+def test_expected_failures_are_json_errors_without_traceback(project, monkeypatch):
     _lesson(project, "01-find", "A", 1, b"a")
-    _edit_config(project, remote=str(dest))
-    res = runner.invoke(app, ["publish"])
-    assert res.exit_code == 0, res.output
-    assert (dest / "feed.xml").exists() and list((dest / "episodes").rglob("*.mp3"))
-    assert (dest / ".published.json").exists() and not list(dest.glob(".*.tmp"))
-
-
-@pytest.mark.skipif(not shutil.which("rclone"), reason="rclone not installed")
-def test_awkward_file_name_url_resolves_to_uploaded_object(project, tmp_path_factory):
-    from urllib.parse import unquote
-    dest = tmp_path_factory.mktemp("bucket2")
-    lesson = _lesson(project, "01 Intro? #1 & \u00fc", "A", 1, b"audio-bytes")
-    _edit_config(project, remote=str(dest))
-    res = runner.invoke(app, ["publish"])
-    assert res.exit_code == 0, res.output
-    item = _items(project)[lesson.id]
-    enc = item.find("enclosure")
-    key = unquote(enc.get("url").removeprefix(PREFIX))
-    assert (dest / key).is_file() and (dest / key).stat().st_size == int(enc.get("length"))
+    monkeypatch.setattr(shutil, "which", lambda n: None)
+    res = runner.invoke(app, ["publish", "--json"])
+    assert res.exit_code == 1 and "rclone is not installed" in json.loads(res.stdout)["error"]
+    (project / "podcast.yaml").write_text("publish: [unclosed")
+    res = runner.invoke(app, ["publish", "--json"])
+    assert res.exit_code == 1 and "error" in json.loads(res.stdout) and "Traceback" not in res.output
 
 
 # ---------- stable identity and status ----------
@@ -372,18 +742,39 @@ def _write_env(root: Path, **values) -> None:
     (root / ".env").write_text("".join(f"{k}={v}\n" for k, v in values.items()))
 
 
-def test_r2_bucket_from_env_file(project, monkeypatch, no_r2_env):
+
+
+class FakeRclone:
+    """An empty bucket: lsjson lists nothing, every other command succeeds without doing anything."""
+
+    def __init__(self):
+        self.calls: list[list[str]] = []
+        self.envs: list[dict | None] = []
+
+    def __call__(self, cmd, **kw):
+        if cmd[0] != "rclone":
+            raise AssertionError(f"unexpected command {cmd}")
+        self.calls.append(cmd)
+        self.envs.append(kw.get("env"))
+        return subprocess.CompletedProcess(cmd, 0, "[]" if cmd[1] == "lsjson" else "", "")
+
+
+@pytest.fixture
+def fake(monkeypatch):
+    f = FakeRclone()
+    monkeypatch.setattr(subprocess, "run", f)
+    monkeypatch.setattr(shutil, "which", lambda n: "/usr/bin/" + n)
+    return f
+
+
+def test_r2_bucket_from_env_file(project, fake, no_r2_env):
     _lesson(project, "01-find", "A", 1, b"a")
     _write_env(project, **R2_VALUES)
     _edit_config(project, remote="lessons/feed")
-    fake = FakeRclone()
-    monkeypatch.setattr(feed_mod.subprocess, "run", fake)
-    monkeypatch.setattr(feed_mod.shutil, "which", lambda n: "/usr/bin/" + n)
     res = runner.invoke(app, ["publish", "--json"])
     assert res.exit_code == 0, res.output
     assert json.loads(res.stdout)["remote"] == "podcastr2:lessons/feed"
-    fetch, _feedfetch, copy, feed, _ = fake.calls
-    assert copy[3] == "podcastr2:lessons/feed" and feed[3] == "podcastr2:lessons/feed/feed.xml"
+    assert fake.calls[0][-1] == "podcastr2:lessons/feed" and fake.calls[-1][3] == "podcastr2:lessons/feed/feed.xml"
     env = fake.envs[0]
     assert env["RCLONE_CONFIG_PODCASTR2_TYPE"] == "s3"
     assert env["RCLONE_CONFIG_PODCASTR2_PROVIDER"] == "Cloudflare"
@@ -397,27 +788,23 @@ def test_r2_bucket_from_env_file(project, monkeypatch, no_r2_env):
     assert "sec-value-xyz" not in res.output
 
 
-def test_process_environment_overrides_env_file(project, monkeypatch, no_r2_env):
+def test_process_environment_overrides_env_file(project, fake, no_r2_env, monkeypatch):
     _lesson(project, "01-find", "A", 1, b"a")
     _write_env(project, **R2_VALUES)
     _edit_config(project, remote="lessons")
     monkeypatch.setenv("R2_SECRET_ACCESS_KEY", "from-process")
-    fake = FakeRclone()
-    monkeypatch.setattr(feed_mod.subprocess, "run", fake)
-    monkeypatch.setattr(feed_mod.shutil, "which", lambda n: "/usr/bin/" + n)
     assert runner.invoke(app, ["publish"]).exit_code == 0
     assert fake.envs[0]["RCLONE_CONFIG_PODCASTR2_SECRET_ACCESS_KEY"] == "from-process"
 
 
-def test_missing_r2_keys_are_named_without_values(project, monkeypatch, no_r2_env):
+def test_missing_r2_keys_are_named_without_values(project, fake, no_r2_env):
     _lesson(project, "01-find", "A", 1, b"a")
     _write_env(project, R2_ACCOUNT_ID="acct123", R2_ACCESS_KEY_ID="key-id-secret")
     _edit_config(project, remote="lessons")
-    monkeypatch.setattr(feed_mod.shutil, "which", lambda n: "/usr/bin/" + n)
     res = runner.invoke(app, ["publish"])
     assert res.exit_code == 1 and "R2_SECRET_ACCESS_KEY" in res.output and "README" in res.output
     assert "key-id-secret" not in res.output and "acct123" not in res.output
-    assert not (project / "site").exists()
+    assert not fake.calls  # nothing is built or listed when the setup is incomplete
 
     res = runner.invoke(app, ["check"])
     assert res.exit_code == 1 and "R2_SECRET_ACCESS_KEY" in res.output and "README" in res.output
@@ -431,322 +818,20 @@ def test_rclone_error_redacts_secrets(project, monkeypatch, no_r2_env):
     _lesson(project, "01-find", "A", 1, b"a")
     _write_env(project, **R2_VALUES)
     _edit_config(project, remote="lessons")
-    monkeypatch.setattr(feed_mod.shutil, "which", lambda n: "/usr/bin/" + n)
+    monkeypatch.setattr(shutil, "which", lambda n: "/usr/bin/" + n)
 
     def leaky(cmd, **kw):
         return subprocess.CompletedProcess(cmd, 1, "", "auth failed for sec-value-xyz")
 
-    monkeypatch.setattr(feed_mod.subprocess, "run", leaky)
+    monkeypatch.setattr(subprocess, "run", leaky)
     res = runner.invoke(app, ["publish"])
     assert res.exit_code == 1 and "rclone failed" in res.output
     assert "sec-value-xyz" not in res.output and "***" in res.output
 
 
-def test_explicit_remote_ignores_r2_keys(project, monkeypatch, no_r2_env):
+def test_explicit_remote_ignores_r2_keys(project, fake, no_r2_env):
     _lesson(project, "01-find", "A", 1, b"a")
     _write_env(project, R2_ACCOUNT_ID="acct123")  # partial keys do not matter for an explicit rclone remote
-    fake = FakeRclone()
-    monkeypatch.setattr(feed_mod.subprocess, "run", fake)
-    monkeypatch.setattr(feed_mod.shutil, "which", lambda n: "/usr/bin/" + n)
     assert runner.invoke(app, ["publish"]).exit_code == 0
-    assert fake.calls[2][3] == "r2:lessons" and "RCLONE_CONFIG_PODCASTR2_TYPE" not in fake.envs[0]
+    assert fake.calls[0][-1] == "r2:lessons" and "RCLONE_CONFIG_PODCASTR2_TYPE" not in fake.envs[0]
     assert runner.invoke(app, ["check"]).exit_code == 0
-
-
-# ---------- safe repeatable publish ----------
-
-needs_rclone = pytest.mark.skipif(not shutil.which("rclone"), reason="rclone not installed")
-
-
-def _local_remote(root: Path) -> Path:
-    dest = root.parent / (root.name + "-bucket")
-    dest.mkdir(exist_ok=True)
-    _edit_config(root, remote=str(dest))
-    return dest
-
-
-def _publish(root: Path, now=T0) -> dict:
-    cfg = yaml.safe_load((root / "podcast.yaml").read_text())
-    return feed_mod.publish_site(root, cfg, now=now)
-
-
-def _remote_files(dest: Path) -> set[str]:
-    return {p.relative_to(dest).as_posix() for p in dest.rglob("*") if p.is_file()}
-
-
-def _feed_files_exist(dest: Path) -> bool:
-    root = ET.parse(dest / "feed.xml").getroot()
-    urls = [e.get("url") for e in root.iter("enclosure")]
-    return all((dest / unquote(u.removeprefix(PREFIX))).is_file() for u in urls)
-
-
-@needs_rclone
-def test_pubdates_survive_deleting_site_and_feed_preview_records_none(project):
-    dest = _local_remote(project)
-    _lesson(project, "01-find", "A", 1, b"a")
-    _publish(project)
-    first = _items(project)["elasticsearch-01-find"].findtext("pubDate")
-    shutil.rmtree(project / "site")
-    _lesson(project, "02-score", "B", 2, b"b")
-    out = _publish(project, now=T0 + timedelta(days=9))
-    items = _items(project)
-    assert items["elasticsearch-01-find"].findtext("pubDate") == first and out["new_episodes"] == 1
-
-    # a preview build never records dates: the cache and the bucket manifest stay as published
-    _lesson(project, "03-new", "C", 3, b"c")
-    cached = (project / "site" / ".published.json").read_text()
-    remote = (dest / ".published.json").read_text()
-    _build(project, now=T0 + timedelta(days=20))
-    assert (project / "site" / ".published.json").read_text() == cached
-    assert (dest / ".published.json").read_text() == remote
-    assert "elasticsearch-03-new" not in cached
-
-
-@needs_rclone
-def test_failed_upload_records_no_dates(project, monkeypatch):
-    _local_remote(project)
-    _lesson(project, "01-find", "A", 1, b"a")
-    real = subprocess.run
-
-    def fail_copy(cmd, **kw):
-        if cmd[:2] == ["rclone", "copy"]:
-            return subprocess.CompletedProcess(cmd, 1, "", "boom")
-        return real(cmd, **kw)
-
-    monkeypatch.setattr(feed_mod.subprocess, "run", fail_copy)
-    res = runner.invoke(app, ["publish", "--json"])
-    assert res.exit_code == 1 and "rclone failed" in json.loads(res.stdout)["error"]
-    assert not (project / "site" / ".published.json").exists()
-
-
-@pytest.mark.parametrize("bad, needle", [
-    ("not json", "not valid JSON"),
-    ("[]", "expected a JSON object"),
-    ('{"episodes": []}', "'episodes' must be an object"),
-    ('{"episodes": {"g": {"pub_date": 5}}}', "pub_date must be a date string"),
-    ('{"episodes": {"g": {"pub_date": "yesterday"}}}', "not an ISO date"),
-    ('{"episodes": {"g": {"pub_date": "2026-01-01T12:00:00"}}}', "no time zone"),
-    ('{"episodes": {"g": {"pub_date": "2026-01-01T12:00:00+00:00", "audio": "../x"}}}', "audio must be a path"),
-    ('{"episodes": {}, "cover": 3}', "'cover' must be a file name"),
-])
-@needs_rclone
-def test_malformed_remote_manifest_is_a_clear_error(project, bad, needle):
-    dest = _local_remote(project)
-    _lesson(project, "01-find", "A", 1, b"a")
-    (dest / ".published.json").write_text(bad)
-    res = runner.invoke(app, ["publish"])
-    assert res.exit_code == 1 and ".published.json" in res.output and needle in res.output
-    assert "Traceback" not in res.output
-    assert not (dest / "feed.xml").exists()
-
-
-@needs_rclone
-@pytest.mark.parametrize("step", ["copy", "feed", "manifest", "delete"])
-def test_failure_after_each_step_keeps_remote_feed_valid(project, monkeypatch, step):
-    dest = _local_remote(project)
-    lesson = _lesson(project, "01-find", "A", 1, b"first")
-    _publish(project)
-    put_audio(lesson, b"second render")
-    real = subprocess.run
-
-    def wrapped(cmd, **kw):
-        res = real(cmd, **kw)
-        if cmd[:1] == ["rclone"]:
-            kind = cmd[1]
-            if kind == "copyto":
-                kind = "feed" if cmd[2].endswith("feed.xml") else "manifest" if cmd[2].endswith(".new") else "fetch"
-            if kind == step:  # the step itself ran; the failure comes right after it
-                return subprocess.CompletedProcess(cmd, 1, "", "injected failure")
-        return res
-
-    monkeypatch.setattr(feed_mod.subprocess, "run", wrapped)
-    with pytest.raises(feed_mod.FeedError, match="injected failure"):
-        _publish(project, now=T0 + timedelta(days=1))
-    assert _feed_files_exist(dest)
-
-
-@needs_rclone
-def test_remote_holds_exactly_manifest_files_plus_foreign_files(project):
-    dest = _local_remote(project)
-    (dest / "notes.txt").write_text("not ours")
-    lesson = _lesson(project, "01-find", "A", 1, b"first")
-    _publish(project)
-    old_files = _remote_files(dest)
-    put_audio(lesson, b"second render")
-    out = _publish(project, now=T0 + timedelta(days=1))
-    files = _remote_files(dest)
-    manifest = json.loads((dest / ".published.json").read_text())
-    listed = {e["audio"] for e in manifest["episodes"].values()} | {manifest["cover"]}
-    assert files == listed | {"feed.xml", ".published.json", "notes.txt"}
-    assert len(out["pruned"]) == 1 and out["pruned"][0] in old_files and out["updated_episodes"] == 1
-    # a changed cover is pruned as well
-    _edit_config(project, title="Another title")
-    old_cover = manifest["cover"]
-    _publish(project, now=T0 + timedelta(days=2))
-    assert old_cover not in _remote_files(dest)
-    # an episode whose MP3 is gone is removed from the bucket
-    drop_audio(lesson)
-    _publish(project, now=T0 + timedelta(days=3))
-    assert not list((dest / "episodes").rglob("*.mp3")) and (dest / "notes.txt").exists()
-
-
-@needs_rclone
-def test_stray_site_files_are_never_uploaded(project):
-    dest = _local_remote(project)
-    _lesson(project, "01-find", "A", 1, b"a")
-    _build(project)
-    (project / "site" / ".DS_Store").write_text("x")
-    (project / "site" / "cover.tmp").write_text("x")
-    (project / "site" / "episodes" / "junk.txt").write_text("x")
-    _publish(project)
-    files = _remote_files(dest)
-    assert all(f in ("feed.xml", ".published.json") or f.startswith(("cover-", "episodes/")) for f in files)
-    assert not any(f.endswith(("junk.txt", ".DS_Store", "cover.tmp")) for f in files)
-
-
-def test_truncated_site_copy_is_replaced_and_feed_uses_copied_bytes(project, monkeypatch):
-    lesson = _lesson(project, "01-find", "A", 1, b"audio-bytes-original")
-    _build(project)
-    item = _items(project)["elasticsearch-01-find"].find("enclosure")
-    mp3 = project / "site" / item.get("url").removeprefix(PREFIX)
-    mp3.write_bytes(b"audio")  # truncated copy under the right name
-    _build(project)
-    assert mp3.read_bytes() == b"audio-bytes-original"
-
-    # the render changes between collecting episodes and copying: the feed describes the copied bytes
-    real = feed_mod.collect_episodes
-
-    def racy(root, probe=True):
-        eps = real(root, probe)
-        put_audio(lesson, b"a completely new render")
-        return eps
-
-    monkeypatch.setattr(feed_mod, "collect_episodes", racy)
-    _build(project)
-    enc = _items(project)["elasticsearch-01-find"].find("enclosure")
-    copied = project / "site" / enc.get("url").removeprefix(PREFIX)
-    assert copied.read_bytes() == b"a completely new render"
-    assert int(enc.get("length")) == copied.stat().st_size
-    assert feed_mod._file_digest(copied) in copied.name
-
-
-def test_second_concurrent_run_fails_fast(project):
-    _lesson(project, "01-find", "A", 1, b"a")
-    with feed_mod.site_lock(project / "site"):
-        res = runner.invoke(app, ["feed"])
-        assert res.exit_code == 1 and "publish already running" in res.output
-        res = runner.invoke(app, ["publish", "--json"])
-        assert res.exit_code == 1 and "publish already running" in json.loads(res.stdout)["error"]
-    assert runner.invoke(app, ["feed"]).exit_code == 0  # the lock is released afterwards
-
-
-def test_expected_failures_are_json_errors_without_traceback(project, monkeypatch):
-    _lesson(project, "01-find", "A", 1, b"a")
-    monkeypatch.setattr(feed_mod.shutil, "which", lambda n: None)
-    res = runner.invoke(app, ["publish", "--json"])
-    assert res.exit_code == 1 and "rclone is not installed" in json.loads(res.stdout)["error"]
-    _edit_config(project, base_url=None)
-    res = runner.invoke(app, ["feed", "--json"])
-    assert res.exit_code == 1 and "publish.base_url" in json.loads(res.stdout)["error"]
-    (project / "podcast.yaml").write_text("publish: [unclosed")
-    res = runner.invoke(app, ["feed", "--json"])
-    assert res.exit_code == 1 and "error" in json.loads(res.stdout) and "Traceback" not in res.output
-
-
-@needs_rclone
-def test_dry_run_reports_new_changed_removed_offline(project):
-    _local_remote(project)
-    a = _lesson(project, "01-find", "A", 1, b"a")
-    b = _lesson(project, "02-score", "B", 2, b"b")
-    res = runner.invoke(app, ["publish", "--dry-run", "--json"])
-    out = json.loads(res.stdout)
-    assert res.exit_code == 0 and out["published"] is False and len(out["new"]) == 2
-    assert not (project / "site").exists()  # nothing built, nothing uploaded
-
-    _publish(project)
-    out = json.loads(runner.invoke(app, ["publish", "--dry-run", "--json"]).stdout)
-    assert out == {"published": True, "new": [], "changed": [], "removed": []}
-
-    put_audio(a, b"a re-rendered")
-    drop_audio(b)
-    _lesson(project, "03-new", "C", 3, b"c")
-    out = json.loads(runner.invoke(app, ["publish", "--dry-run", "--json"]).stdout)
-    assert [e["guid"] for e in out["changed"]] == ["elasticsearch-01-find"]
-    assert [e["guid"] for e in out["new"]] == ["elasticsearch-03-new"]
-    assert out["removed"] == [{"guid": "elasticsearch-02-score"}]
-
-
-def test_legacy_local_state_seeds_first_publish_only(project, monkeypatch):
-    _lesson(project, "01-find", "A", 1, b"a")
-    (project / "site").mkdir()
-    (project / "site" / ".published.json").write_text(
-        json.dumps({"elasticsearch-01-find": {"pub_date": "2020-05-05T05:05:05+00:00"}}))
-    fake = FakeRclone()
-    monkeypatch.setattr(feed_mod.subprocess, "run", fake)
-    monkeypatch.setattr(feed_mod.shutil, "which", lambda n: "/usr/bin/" + n)
-    assert runner.invoke(app, ["publish"]).exit_code == 0
-    assert "2020" in _items(project)["elasticsearch-01-find"].findtext("pubDate")
-
-
-@needs_rclone
-def test_missing_manifest_with_live_feed_keeps_dates(project):
-    dest = _local_remote(project)
-    _lesson(project, "01-find", "A", 1, b"a")
-    _publish(project)
-    first = _items(project)["elasticsearch-01-find"].findtext("pubDate")
-    (dest / ".published.json").unlink()
-    shutil.rmtree(project / "site")
-    out = _publish(project, now=T0 + timedelta(days=30))
-    assert _items(project)["elasticsearch-01-find"].findtext("pubDate") == first
-    assert out["new_episodes"] == 0 and out["pruned"] == []
-
-
-@needs_rclone
-def test_unparsable_remote_feed_without_manifest_is_a_clear_error(project):
-    dest = _local_remote(project)
-    _lesson(project, "01-find", "A", 1, b"a")
-    (dest / "feed.xml").write_text("<rss><broken")
-    res = runner.invoke(app, ["publish"])
-    assert res.exit_code == 1 and "feed.xml" in res.output and "cannot be parsed" in res.output
-    assert "Traceback" not in res.output and not (project / "site" / ".published.json").exists()
-
-
-def test_dry_run_never_runs_ffprobe(project, monkeypatch):
-    _lesson(project, "01-find", "A", 1, b"a")
-    _edit_config(project, remote="x:y")
-
-    def boom(path):
-        raise AssertionError("ffprobe must not run for unpublished changes")
-
-    monkeypatch.setattr(feed_mod, "probe_duration", boom)
-    res = runner.invoke(app, ["publish", "--dry-run", "--json"])
-    out = json.loads(res.stdout)
-    assert res.exit_code == 0 and len(out["new"]) == 1
-
-
-@needs_rclone
-def test_retry_after_failure_past_the_feed_keeps_dates_of_episodes_already_live(project, monkeypatch):
-    """Found by the stateful suite: feed.xml went out, the manifest upload failed, the retry re-dated the episode."""
-    dest = _local_remote(project)
-    _lesson(project, "01-find", "A", 1, b"a")
-    _publish(project)
-    _lesson(project, "02-score", "B", 2, b"b")
-    real = subprocess.run
-
-    def fail_manifest(cmd, **kw):  # the manifest upload does not run at all
-        if cmd[:2] == ["rclone", "copyto"] and cmd[2].endswith(".new"):
-            return subprocess.CompletedProcess(cmd, 1, "", "injected failure")
-        return real(cmd, **kw)
-
-    monkeypatch.setattr(feed_mod.subprocess, "run", fail_manifest)
-    with pytest.raises(feed_mod.FeedError, match="injected failure"):
-        _publish(project, now=T0 + timedelta(days=1))
-    monkeypatch.setattr(feed_mod.subprocess, "run", real)
-
-    def dates():
-        return {i.findtext("guid"): i.findtext("pubDate") for i in ET.parse(dest / "feed.xml").getroot().iter("item")}
-
-    assert not (dest / ".published.json").read_text().count("02-score")  # the manifest never went out
-    live = dates()
-    _publish(project, now=T0 + timedelta(days=2))
-    assert dates() == live and len(live) == 2

@@ -73,7 +73,7 @@ def _clean_errors(fn):
         except (typer.Exit, typer.Abort, KeyboardInterrupt, SystemExit):
             raise
         except Exception as e:
-            known = isinstance(e, (FormatError, OSError)) or type(e).__name__ == "FeedError"
+            known = isinstance(e, (FormatError, OSError)) or any(c.__name__ == "FeedError" for c in type(e).__mro__)
             msg = str(e) if known and str(e) else f"{type(e).__name__}: {e}"
             _fail(msg, bool(kwargs.get("as_json")))
     return wrapper
@@ -364,42 +364,35 @@ def _report(summary: dict, as_json: bool, lines: list[str]) -> None:
 
 @app.command()
 @_clean_errors
-def feed(as_json: Annotated[bool, typer.Option("--json")] = False):
-    """Preview: build site/ (feed.xml, MP3s, cover) offline. New episodes get provisional dates; none are recorded."""
-    from .feed import build_site
-
-    root, cfg = _feed_config()
-    summary = build_site(root, cfg)
-    _report(summary, as_json, [f"built {summary['site']}: {summary['episodes']} episodes "
-                               f"({summary['new_episodes']} new)", f"feed: {summary['feed_url']}"])
-
-
-@app.command()
-@_clean_errors
 def publish(as_json: Annotated[bool, typer.Option("--json")] = False,
-            dry_run: Annotated[bool, typer.Option("--dry-run", help="Upload nothing; list unpublished changes.")] = False):
-    """Upload the feed to the rclone remote in podcast.yaml (publish.remote); safe to repeat.
+            dry_run: Annotated[bool, typer.Option("--dry-run", help="Upload nothing; list changes against the live feed.")] = False,
+            remove: Annotated[bool, typer.Option(
+                "--remove", help="Also remove live episodes whose lesson is gone (otherwise publish refuses).")] = False):
+    """Publish the feed to the bucket prefix in podcast.yaml (publish.remote); safe to repeat.
 
-    Order: audio and cover, feed.xml, the manifest (.published.json, which keeps every pubDate), then
-    files the previous manifest listed and the new one does not. Files publish never uploaded are never deleted.
+    The live feed.xml is the only published state. Order: upload missing audio and cover, replace feed.xml,
+    then delete bucket objects neither the feed nor a retired entry younger than 7 days references.
+    Episodes whose lesson is gone are removed only with --remove.
 
-    --json prints episodes, new_episodes, updated_episodes, pruned (file list) and feed_url.
+    --json prints episodes, new_episodes, updated_episodes, removed_episodes, pruned (object list) and feed_url.
 
-    --dry-run (offline) compares the lessons with the manifest cached from the last publish and prints
-    {"published": bool, "new": [{"guid", "title"}], "changed": [{"guid", "title"}], "removed": [{"guid"}]};
-    changed means different audio than published. With --json an error is {"error": "..."}.
+    --dry-run (needs the bucket; offline is an error starting with "offline") compares the lessons with the live
+    feed and prints {"published": bool, "new": [{"guid", "title"}], "changed": [{"guid", "title", "fields"}],
+    "removed": [{"guid", "title"}], "feed": [changed channel fields, e.g. "cover"]}. With --json an error is
+    {"error": "..."}.
     """
-    from .feed import publish_site, unpublished_changes
+    from . import publish as publisher
 
     root, cfg = _feed_config()
     if dry_run:
-        changes = unpublished_changes(root, cfg)
-        _report(changes, as_json, [f"{len(changes[k])} {k}" for k in ("new", "changed", "removed")])
+        changes = publisher.dry_run(root, cfg)
+        _report(changes, as_json, [f"{len(changes[k])} {k}" for k in ("new", "changed", "removed", "feed")])
         return
-    summary = publish_site(root, cfg)
+    summary = publisher.publish(root, cfg, remove=remove)
     _report(summary, as_json, [f"published {summary['episodes']} episodes to {summary['remote']}"
                                f" ({summary['new_episodes']} new, {summary['updated_episodes']} updated, "
-                               f"{len(summary['pruned'])} pruned)", f"subscribe to: {summary['feed_url']}"])
+                               f"{summary['removed_episodes']} removed, {len(summary['pruned'])} pruned)",
+                               f"subscribe to: {summary['feed_url']}"])
 
 
 @app.command()

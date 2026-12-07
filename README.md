@@ -42,16 +42,18 @@ Rendering is cached per paragraph: edit a sentence in a script and only that par
 
 ## Publish to your phone
 
-`podcast publish` builds one podcast feed for all lessons and uploads it to a public Cloudflare R2
+`podcast publish` puts one podcast feed for all lessons into a public Cloudflare R2
 bucket with rclone. No server runs anywhere; R2 serves static files. Your podcast app subscribes to
 the feed URL and keeps its own per-episode position and Up Next queue.
 
 ```
-podcast feed       # build site/ (feed.xml, MP3s, cover) offline; only up-to-date lessons are included
-podcast publish    # upload: MP3s and cover, feed.xml, manifest, then prune; also `just publish`
+podcast publish --dry-run   # what would change against the live feed (needs the bucket; offline is an error)
+podcast publish             # upload new audio and the cover, replace feed.xml, prune; also `just publish`
+podcast publish --remove    # also remove live episodes whose lesson is gone
 ```
 
-In the TUI press `p` to publish. Publish is explicit: rendering never uploads.
+In the TUI press `p` to publish (it asks first when episodes would be removed and then passes `--remove`).
+Publish is explicit: rendering never uploads.
 
 One-time setup:
 
@@ -87,22 +89,33 @@ One-time setup:
    `<base_url>/feed.xml`** (or Profile > Settings > Import / add by URL) and subscribe. Any other
    podcast app that takes a feed URL works the same way.
 
-How it behaves: episodes are `<series> <n>: <title>`; the GUID is series plus lesson file name, so a
-re-render replaces the episode. The audio file name carries a content hash, so apps fetch the new
-audio after a re-render. The first publish date of each episode is kept in a manifest,
-`.published.json`, next to `feed.xml` in the bucket (per GUID: pubDate and the published audio file,
-plus the cover file). Publish fetches it first, so deleting `site/` or publishing from another
-machine keeps every date; `podcast feed` is only a preview and never records dates. `site/` keeps a
-cached copy of the manifest for `podcast publish --dry-run --json`, which lists new, changed
-(different audio than published) and removed episodes offline without uploading.
+How it behaves: episodes are `<series> <n>: <title>`; the GUID is the lesson's `id`, so a re-render
+replaces the episode and renaming or moving its notes keeps it. The audio file name carries a content
+hash (`episodes/<id>-<sha10>.mp3`), so apps fetch the new audio after a re-render. Every lesson with an
+MP3 is in the feed with its current MP3, even an outdated or never published one. A live lesson without
+an MP3 keeps its live item.
 
-Publish is safe to repeat. Order: audio and cover, `feed.xml`, the manifest, then pruning: files the
-previous manifest listed that the new one does not (superseded MP3s, old covers, deleted lessons) are
-deleted from the bucket. Files publish never uploaded are never deleted. Only the MP3s the feed uses,
-the cover, `feed.xml` and the manifest are uploaded; stray files in `site/` are ignored. A second
-`feed` or `publish` while one runs fails with "publish already running".
-A lesson's `id` is its feed GUID, so renaming its notes or moving them to another series keeps the
-episode; deleting the notes removes it at the next publish.
+**The live `feed.xml` is the only published state.** There is no manifest in the bucket, no local feed
+copy and no `site/` folder; audio is uploaded straight from `episodes/`. Publish owns the bucket prefix
+in `publish.remote` (use a bucket or a sub-path used by nothing else). Order of a publish:
+
+1. Take a machine-wide lock for that bucket and prefix; a second publish fails with "publish already running".
+2. Refuse on `podcast check` problems or duplicate ids.
+3. `rclone lsjson` the prefix. A failure refuses. No `feed.xml` and no episode objects: first publish.
+   No `feed.xml` but episode objects present: refuse ("feed lost"; restore `feed.xml`, or delete everything
+   under the prefix). Otherwise `feed.xml` is fetched and parsed; an unparsable feed refuses.
+4. Build the items. Dates of live episodes come from the live feed and never change; new episodes get
+   now + i seconds in series order. Refuse if the newest live date is more than a day ahead of the clock.
+   Live episodes whose lesson is gone are listed and refuse the publish unless you pass `--remove`.
+5. Upload the missing objects (audio, cover), then PUT `feed.xml` with `Cache-Control: no-cache`. On a
+   first publish an empty feed goes up first, so an interruption never leaves audio without a feed.
+6. Delete every object under the prefix that neither the feed nor a retired entry younger than 7 days
+   references. Objects the new feed stops using (old audio, old cover) are listed in `feed.xml` in a
+   `<pub:retired key= at=>` element and deleted 7 days later, because apps keep cached feeds.
+
+Interrupted at any point, either the previous or the new feed is live and complete, and the next publish
+repairs what was left behind. `publish --dry-run --json` prints `new`, `changed` (with `fields`: audio, title,
+description, episode), `removed` and `feed` (changed channel fields such as `cover`) against the live feed.
 
 ## Lesson notes
 
@@ -148,14 +161,13 @@ file is kept as `<name>.script.md.prev`; `status` marks such scripts "hand-edite
 | `voices/` | reference voices: `<name>.wav` + exact transcript `<name>.txt` |
 | `lessons/` | notes and scripts (versioned) |
 | `episodes/`, `build/` | generated audio and chunk cache (not versioned) |
-| `site/` | built podcast feed, MP3s and cover for upload (not versioned) |
 | `skills/podcast-lesson/` | Claude Code skill |
 | `tui/` | Go terminal UI |
 | `scripts/` | model comparison: renders a sample with every candidate model into `out/` |
 
 ## Tests
 
-`uv run pytest` runs everything in about a minute, including a model-based test of render, feed and publish
+`uv run pytest` runs everything in about a minute, including a model-based test of publish and the feed
 (`tests/test_feed_stateful.py`: random action sequences against a fake project and a local rclone folder).
 For a long soak of that test: `PODCAST_SOAK=1 uv run pytest tests/test_feed_stateful.py`
 (tune with `PODCAST_SOAK_EXAMPLES`, default 200, and `PODCAST_SOAK_STEPS`, default 40).

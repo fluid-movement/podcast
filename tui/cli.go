@@ -167,15 +167,20 @@ type PublishResult struct {
 	FeedURL  string `json:"feed_url"`
 }
 
-// Publish runs `podcast publish --json`: the CLI builds the feed and uploads it; the error holds its message.
-func (r *Runner) Publish() (*PublishResult, error) {
+// Publish runs `podcast publish --json` (with --remove when asked): the CLI builds the feed and uploads it;
+// the error holds its message.
+func (r *Runner) Publish(remove bool) (*PublishResult, error) {
 	timeout := r.PublishTimeout
 	if timeout <= 0 {
 		timeout = DefaultPublishTimeout
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	out, err := r.outputCtx(ctx, "publish", "--json")
+	args := []string{"publish", "--json"}
+	if remove {
+		args = append(args, "--remove")
+	}
+	out, err := r.outputCtx(ctx, args...)
 	if err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
 			return nil, fmt.Errorf("publish timed out after %s", timeout)
@@ -186,12 +191,13 @@ func (r *Runner) Publish() (*PublishResult, error) {
 	return &p, json.Unmarshal(out, &p)
 }
 
-// Unpublished is the output of `podcast publish --dry-run --json` (offline).
+// Unpublished is the output of `podcast publish --dry-run --json`: the changes against the live feed.
 type Unpublished struct {
 	Published bool          `json:"published"`
 	New       []FeedEpisode `json:"new"`
 	Changed   []FeedEpisode `json:"changed"`
 	Removed   []FeedEpisode `json:"removed"`
+	Feed      []string      `json:"feed"` // changed channel fields, e.g. "cover"
 }
 
 // FeedEpisode identifies an episode in the unpublished-changes lists.
@@ -200,10 +206,17 @@ type FeedEpisode struct {
 	Title string `json:"title"`
 }
 
-// Count is the number of unpublished changes.
-func (u *Unpublished) Count() int { return len(u.New) + len(u.Changed) + len(u.Removed) }
+// Count is the number of unpublished changes; channel changes count once.
+func (u *Unpublished) Count() int {
+	n := len(u.New) + len(u.Changed) + len(u.Removed)
+	if len(u.Feed) > 0 {
+		n++
+	}
+	return n
+}
 
-// Unpublished asks the CLI which feed changes are not published yet; the TUI never computes this.
+// Unpublished asks the CLI which feed changes are not published yet (it needs the bucket: offline is an
+// error whose text starts with "offline"); the TUI never computes this.
 func (r *Runner) Unpublished() (*Unpublished, error) {
 	timeout := r.UnpublishedTimeout
 	if timeout <= 0 {

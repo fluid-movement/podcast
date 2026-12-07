@@ -21,7 +21,6 @@ REPO = Path(__file__).parents[1]
 JSON_COMMANDS = {
     "status": ["status", "--json"],
     "check": ["check", "--json"],
-    "feed": ["feed", "--json"],
     "publish": ["publish", "--json"],
     "publish-dry-run": ["publish", "--dry-run", "--json"],
     "jobs": ["jobs", "--json"],
@@ -69,7 +68,7 @@ def _assert_clean(res, needle: str) -> None:
 @pytest.mark.parametrize("how", ["script-frontmatter", "no-tts", "yaml-list", "no-project"])
 @pytest.mark.parametrize("name", JSON_COMMANDS)
 def test_bad_input_is_one_json_error(proj, name, how):
-    if how == "script-frontmatter" and name in ("jobs", "voice-list", "feed", "publish", "publish-dry-run"):
+    if how == "script-frontmatter" and name in ("jobs", "voice-list", "publish", "publish-dry-run"):
         pytest.skip("these commands do not read the scripts of unrendered lessons")
     if how in ("no-tts", "yaml-list") and name == "voice-list":
         pytest.skip("voice list does not read the config")

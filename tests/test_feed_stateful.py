@@ -1,8 +1,10 @@
-"""Model-based test of render -> feed -> publish under arbitrary action sequences.
+"""Model-based test of publish and the feed under arbitrary action sequences (render stays in example tests).
 
-A fake project in a temp dir, ffmpeg-made MP3s written the way render.py leaves them (MP3 plus the
-rendered.hash stamp), a local folder as the rclone destination (real rclone), real ffprobe, no network.
-Default is a quick run; PODCAST_SOAK=1 runs a long soak (PODCAST_SOAK_EXAMPLES / PODCAST_SOAK_STEPS tune it).
+A fake project in a temp dir, ffmpeg-made MP3s placed the way render leaves them, a local folder as the bucket
+prefix (real rclone), no network. The oracle is the live feed.xml itself: what it lists must exist, dates never
+change, nothing is removed without --remove, objects outlive their last reference by 7 days, and a successful
+publish leaves nothing unpublished. Default is a quick run; PODCAST_SOAK=1 runs a long soak
+(PODCAST_SOAK_EXAMPLES / PODCAST_SOAK_STEPS tune it).
 """
 
 from __future__ import annotations
@@ -19,36 +21,30 @@ from urllib.parse import unquote
 
 import pytest
 import yaml
-from hypothesis import HealthCheck, settings, strategies as st
+from hypothesis import HealthCheck, Phase, settings, strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition, rule
 from typer.testing import CliRunner
 
 from podcasts import feed as feed_mod
+from podcasts import publish as publish_mod
 from podcasts.cli import app
 from audio_helpers import put_audio
-from podcasts.project import Lesson, lesson_status
+from podcasts.project import Lesson
 
 pytestmark = pytest.mark.skipif(not (shutil.which("rclone") and shutil.which("ffmpeg") and shutil.which("ffprobe")),
                                 reason="rclone, ffmpeg and ffprobe are needed")
 
 PREFIX = "https://pub-x.r2.dev/"
 ITUNES = "{http://www.itunes.com/dtds/podcast-1.0.dtd}"
-SPECIAL = {"feed.xml", ".published.json"}
+PUBNS = "{" + feed_mod.PUB_NS + "}"
+GRACE = timedelta(days=7)
 SOAK = os.environ.get("PODCAST_SOAK") == "1"
 EXAMPLES = int(os.environ.get("PODCAST_SOAK_EXAMPLES", "200")) if SOAK else 12
-STEPS = int(os.environ.get("PODCAST_SOAK_STEPS", "40")) if SOAK else 12
+STEPS = int(os.environ.get("PODCAST_SOAK_STEPS", "40")) if SOAK else 14
 
-STEPS_FAILING = ["audio", "feed", "manifest", "delete"]
-
-
-def rclone_step(cmd: list[str]) -> str:
-    """Which publish step an rclone command is: audio, feed, manifest, delete (or fetch)."""
-    if cmd[1] == "copy":
-        return "audio"
-    if cmd[1] == "delete":
-        return "delete"
-    return "feed" if cmd[2].endswith("site/feed.xml") else "manifest" if cmd[2].endswith(".new") else "fetch"
-
+# (rclone operation, substring of its target, which matching call): each is one publish step
+FAILURES = [("lsjson", "", 0), ("cat", "", 0), ("copyto", "episodes/", 0), ("copyto", "cover-", 0),
+            ("copyto", "feed.xml", 0), ("copyto", "feed.xml", 1), ("deletefile", "", 0)]
 
 _BASE: list[bytes] = []
 
@@ -89,66 +85,59 @@ class PublishMachine(RuleBasedStateMachine):
         self.root.mkdir()
         self.bucket = self.tmp / "bucket"
         self.bucket.mkdir()
-        (self.bucket / "notes.txt").write_text("foreign file, not ours")
-        (self.bucket / "other").mkdir()
-        (self.bucket / "other" / "keep.bin").write_bytes(b"foreign too")
-        self.foreign = {"notes.txt", "other/keep.bin"}
         _make_project(self.root)
         self.cwd = os.getcwd()
         os.chdir(self.root)
+        self.env = {k: os.environ.get(k) for k in ("PODCAST_PUBLISH_LOCK_DIR",)}
+        os.environ["PODCAST_PUBLISH_LOCK_DIR"] = str(self.tmp / "locks")
         self.runner = CliRunner()
         self.real_probe = feed_mod.probe_duration
         feed_mod.probe_duration = lambda path: 1.0  # real ffprobe runs in the dedicated test
         self.clock = datetime(2026, 1, 1, tzinfo=timezone.utc)
-        self.real_publish, self.real_build = feed_mod.publish_site, feed_mod.build_site
-        # every publish or preview happens a day later, so a re-dated episode shows up as a changed pubDate
-        feed_mod.publish_site = lambda root, cfg, now=None: self.real_publish(root, cfg, now=self._tick())
-        feed_mod.build_site = lambda root, cfg, now=None: self.real_build(root, cfg, now=self._tick())
-        self.lessons: dict[str, dict] = {}   # slug -> {series, episode, desc, body, script, rid}
+        self.real_publish = publish_mod.publish
+        # every publish happens an hour later, so a re-dated episode shows up as a changed pubDate
+        publish_mod.publish = lambda root, cfg, now=None, remove=False: self.real_publish(
+            root, cfg, now=self._tick(), remove=remove)
+        self.lessons: dict[str, dict] = {}   # slug -> {id, series, episode, desc, title, script, rid, file}
         self.counter = 0
         self.render_ids = 0
-        self.audio = 0
-        self.remote_guids: set[str] = set()  # what the remote feed must list
-        self.dates: dict[str, str] = {}      # guid -> pubDate seen in the remote feed
-        self.cache: dict[str, int] | None = None  # site/ manifest cache: guid -> render id, None if absent
-        self.leaked: set[str] = set()        # remote files a failed publish or a lost manifest left unpruned
-        self.published_once = False
+        self.dates: dict[str, str] = {}      # guid -> pubDate seen in the live feed
+        self.unreferenced: dict[str, datetime] = {}  # object key -> when the model saw it leave the live feed
+        self.last_refs: set[str] = set()
+        self.saved_feed: bytes | None = None
+        self.clean = False                   # a successful publish happened and nothing changed since
 
     def _tick(self) -> datetime:
-        self.clock += timedelta(days=1)
+        self.clock += timedelta(hours=1)
         return self.clock
 
     def teardown(self):
-        feed_mod.publish_site, feed_mod.build_site = self.real_publish, self.real_build
+        publish_mod.publish = self.real_publish
         feed_mod.probe_duration = self.real_probe
+        for k, v in self.env.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
         os.chdir(self.cwd)
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     # ---- helpers -------------------------------------------------------------------------------------
-    def _path(self, slug: str) -> Path:
-        return self.root / "lessons" / self.lessons[slug]["series"].lower() / f"{slug}.md"
+    def _notes(self, slug: str) -> Path:
+        m = self.lessons[slug]
+        return self.root / "lessons" / m["series"].lower() / f"{m['file']}.md"
 
     def _write(self, slug: str) -> Lesson:
         m = self.lessons[slug]
-        notes = self._path(slug)
+        notes = self._notes(slug)
         notes.parent.mkdir(parents=True, exist_ok=True)
         desc = f"description: {json.dumps(m['desc'])}\n" if m["desc"] else ""
-        notes.write_text(f'---\nid: {self.lessons[slug]["series"].lower()}-{slug}\ntitle: "Lesson {slug}"\nseries: {m["series"]}\nepisode: {m["episode"]}\n{desc}---\n\n'
-                         f'Notes {m["body"]} & <more>.\n')
-        notes.with_name(f"{slug}.script.md").write_text(f"## Part\n\nSpeech {m['script']}.\n")
+        notes.write_text(f'---\nid: {m["id"]}\ntitle: {json.dumps(m["title"])}\nseries: {m["series"]}\n'
+                         f'episode: {m["episode"]}\n{desc}---\n\nNotes & <more>.\n')
+        notes.with_name(f"{m['file']}.script.md").write_text(f"## Part\n\nSpeech {m['script']}.\n")
         return Lesson.load(notes)
 
     def _render(self, slug: str) -> None:
-        lesson = Lesson.load(self._path(slug))
         self.render_ids += 1
-        put_audio(lesson, fake_mp3(self.render_ids))
+        put_audio(Lesson.load(self._notes(slug)), fake_mp3(self.render_ids))
         self.lessons[slug]["rid"] = self.render_ids
-
-    def _guid(self, slug: str) -> str:
-        return f"{self.lessons[slug]['series'].lower()}-{slug}"
-
-    def _current(self) -> dict[str, int]:
-        return {self._guid(s): m["rid"] for s, m in self.lessons.items() if m["rid"] is not None}
 
     def _run(self, *args: str):
         res = self.runner.invoke(app, list(args))
@@ -156,37 +145,51 @@ class PublishMachine(RuleBasedStateMachine):
         assert "Traceback" not in res.output
         return res
 
-    def _remote_feed(self) -> ET.Element | None:
+    def _live(self) -> ET.Element | None:
         path = self.bucket / "feed.xml"
         return ET.parse(path).getroot() if path.exists() else None
 
-    def _remote_files(self) -> set[str]:
+    def _live_guids(self) -> set[str]:
+        root = self._live()
+        return {i.findtext("guid") for i in root.iter("item")} if root is not None else set()
+
+    def _files(self) -> set[str]:
         return {p.relative_to(self.bucket).as_posix() for p in self.bucket.rglob("*") if p.is_file()}
 
-    def _remote_manifest_files(self) -> set[str]:
-        path = self.bucket / ".published.json"
-        return feed_mod.parse_manifest(path.read_text(), str(path)).files() if path.exists() else set()
+    def _refs(self, root: ET.Element) -> set[str]:
+        urls = [e.get("url") for e in root.iter("enclosure")] + [root.find("channel/" + ITUNES + "image").get("href")]
+        return {unquote(u.removeprefix(PREFIX)) for u in urls}
 
-    # ---- rules ---------------------------------------------------------------------------------------
-    @rule(series=st.sampled_from(["Elasticsearch", "Kafka"]), desc=st.sampled_from(["", "A tour & <overview>.", "ünï"]))
-    def add_lesson(self, series, desc):
+    def _changed(self) -> None:
+        self.clean = False
+
+    # ---- rules: the project --------------------------------------------------------------------------
+    @rule(series=st.sampled_from(["Elasticsearch", "Kafka"]), desc=st.sampled_from(["", "A tour & <overview>.", "ünï"]),
+          render=st.booleans())
+    def add_lesson(self, series, desc, render):
         self.counter += 1
         slug = f"{self.counter:02d}-lesson"
-        self.lessons[slug] = {"series": series, "episode": self.counter, "desc": desc, "body": 0, "script": 0, "rid": None}
+        self.lessons[slug] = {"id": f"{series.lower()}-{slug}", "series": series, "episode": self.counter,
+                              "desc": desc, "title": f"Lesson {slug}", "script": 0, "rid": None, "file": slug}
         self._write(slug)
-
-    @rule(series=st.sampled_from(["Elasticsearch", "Kafka"]))
-    def add_rendered_lesson(self, series):
-        """A lesson written and rendered in one go (reaches publishable states in fewer steps)."""
-        self.add_lesson(series, "")
-        self._render(f"{self.counter:02d}-lesson")
+        if render:
+            self._render(slug)
+        self._changed()
 
     @precondition(lambda self: self.lessons)
-    @rule(data=st.data())
-    def edit_notes_body(self, data):
+    @rule(data=st.data(), title=st.sampled_from(["Renamed", "Ünïcode & <title>", "Another"]))
+    def rename_lesson(self, data, title):
+        """New title and a new notes file name: the id, so the feed GUID, stays."""
         slug = data.draw(st.sampled_from(sorted(self.lessons)))
-        self.lessons[slug]["body"] += 1
+        old = self._notes(slug)
+        old_script = old.with_name(f"{self.lessons[slug]['file']}.script.md")
+        self.lessons[slug]["title"] = title
+        self.lessons[slug]["file"] += "-r"
+        new = self._notes(slug)
+        old.rename(new)
+        old_script.rename(new.with_name(f"{self.lessons[slug]['file']}.script.md"))
         self._write(slug)
+        self._changed()
 
     @precondition(lambda self: self.lessons)
     @rule(data=st.data())
@@ -194,144 +197,169 @@ class PublishMachine(RuleBasedStateMachine):
         slug = data.draw(st.sampled_from(sorted(self.lessons)))
         self.lessons[slug]["script"] += 1
         self._write(slug)
+        self._changed()
 
     @precondition(lambda self: self.lessons)
     @rule(data=st.data(), desc=st.sampled_from(["", "New description", "Tom & Jerry <b>"]))
     def edit_description(self, data, desc):
         slug = data.draw(st.sampled_from(sorted(self.lessons)))
-        before = lesson_status(Lesson.load(self._path(slug)))["state"]
         self.lessons[slug]["desc"] = desc
         self._write(slug)
-        assert lesson_status(Lesson.load(self._path(slug)))["state"] == before  # feed-only edit changes no state
-
-    @rule()
-    def change_audio_setting(self):
-        self.audio += 1
-        cfg = yaml.safe_load((self.root / "podcast.yaml").read_text())
-        cfg["audio"] = {**(cfg.get("audio") or {}), "artist": f"Artist {self.audio}"}
-        (self.root / "podcast.yaml").write_text(yaml.safe_dump(cfg))
+        self._changed()
 
     @precondition(lambda self: self.lessons)
     @rule(data=st.data())
     def render_one(self, data):
-        slug = data.draw(st.sampled_from(sorted(self.lessons)))
-        self._render(slug)
-        assert lesson_status(Lesson.load(self._path(slug)))["state"] == "done"
-
-    @rule()
-    def render_all_outdated(self):
-        for slug in sorted(self.lessons):
-            if lesson_status(Lesson.load(self._path(slug)))["state"] in ("needs-audio", "audio-outdated"):
-                self._render(slug)
-        assert all(lesson_status(Lesson.load(self._path(s)))["state"] == "done" for s in self.lessons)
+        self._render(data.draw(st.sampled_from(sorted(self.lessons))))
+        self._changed()
 
     @precondition(lambda self: self.lessons)
     @rule(data=st.data())
     def delete_lesson(self, data):
         slug = data.draw(st.sampled_from(sorted(self.lessons)))
-        path = self._path(slug)
+        path = self._notes(slug)
         path.unlink()
-        path.with_name(f"{slug}.script.md").unlink()  # the rendered MP3 stays behind, orphaned
+        path.with_name(f"{self.lessons[slug]['file']}.script.md").unlink()  # the MP3 stays behind, orphaned
         del self.lessons[slug]
+        self._changed()
 
     @rule()
-    def delete_site(self):
-        shutil.rmtree(self.root / "site", ignore_errors=True)
-        self.cache = None
+    def delete_episodes_dir(self):
+        shutil.rmtree(self.root / "episodes", ignore_errors=True)
+        for m in self.lessons.values():
+            m["rid"] = None
+        self._changed()
 
-    @rule(name=st.sampled_from([".DS_Store", "cover.tmp", "junk.txt", "episodes/stray.mp3", "episodes/x/y.txt"]))
-    def stray_site_file(self, name):
-        path = self.root / "site" / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("stray")
+    @rule(days=st.sampled_from([0, 1, 3, 6, 7, 8, 20]))
+    def advance_clock(self, days):
+        self.clock += timedelta(days=days, minutes=1)
+        self._changed()
 
-    @rule()
-    def feed_preview(self):
-        res = self._run("feed", "--json")
-        assert res.exit_code == 0, res.output
-
-    @rule()
-    def lose_remote_manifest(self):
-        """The bucket manifest disappears: the next publish seeds from the live feed and prunes nothing."""
-        if (self.bucket / ".published.json").exists():
-            self.leaked |= self._remote_manifest_files()
-            (self.bucket / ".published.json").unlink()
-
+    # ---- rules: publishing ---------------------------------------------------------------------------
     @rule()
     def publish(self):
+        """The user's publish: a refusal for lessons that are gone is answered with --remove."""
+        before = self._live_guids()
+        gone = before - {m["id"] for m in self.lessons.values()}
         res = self._run("publish", "--json")
+        if gone:
+            assert res.exit_code == 1 and "--remove" in json.loads(res.stdout)["error"], res.output
+            assert self._live_guids() == before  # a refusal changes nothing
+            res = self._run("publish", "--remove", "--json")
         assert res.exit_code == 0, res.output
-        out = json.loads(res.stdout)
-        assert out["published"] is True
-        self._published()
+        assert json.loads(res.stdout)["published"] is True
+        expected = {m["id"] for m in self.lessons.values() if m["rid"] is not None} | (before - gone)
+        assert self._live_guids() == expected
+        self._after_success()
 
-    @rule(step=st.sampled_from(STEPS_FAILING))
-    def publish_fails_then_retry(self, step):
-        """The user's usual reaction to a failed publish: run it again (the invariants run in between)."""
-        self.publish_fails_at(step)
-        self.remote_feed_is_valid_and_resolves()
-        self.publish()
+    def _after_success(self):
+        self.clean = True
+        root = self._live()
+        refs = self._refs(root)
+        retired = {e.get("key") for e in root.iter(PUBNS + "retired")}
+        # leftovers are repaired: only the feed, what it references and young retired objects remain
+        assert self._files() == refs | retired | {"feed.xml"}, self._files() ^ (refs | retired | {"feed.xml"})
+        assert retired.isdisjoint(refs)
 
     @rule(series=st.sampled_from(["Elasticsearch", "Kafka"]))
-    def new_episode_publish_dies_after_feed_then_retry(self, series):
-        """A published feed gains an episode, feed.xml goes out, the manifest upload fails: the retry keeps its date."""
+    def publish_a_lesson_then_publish_again(self, series):
+        """A published feed gains an episode and an existing one is re-rendered: dates of the old one stay."""
+        self.add_lesson(series, "", True)
         self.publish()
-        self.add_rendered_lesson(series)
-        self.publish_fails_then_retry("manifest")
-
-    @rule(step=st.sampled_from(STEPS_FAILING), series=st.sampled_from(["Elasticsearch", "Kafka"]))
-    def new_episode_publish_fails_then_retry(self, step, series):
-        """A published feed gains an episode and the publish dies part-way: the retry must keep what went live."""
+        self.add_lesson(series, "", True)
+        if self.lessons:
+            self._render(sorted(self.lessons)[0])
         self.publish()
-        self.add_rendered_lesson(series)
-        self.publish_fails_then_retry(step)
 
-    @rule(step=st.sampled_from(STEPS_FAILING))
-    def publish_fails_at(self, step):
-        """The named rclone step does not run at all and reports failure; the earlier steps did run."""
-        injected = []
+    @rule(failure=st.sampled_from(FAILURES), series=st.sampled_from(["Elasticsearch", "Kafka"]))
+    def new_episode_publish_fails_then_retry(self, failure, series):
+        """A published feed gains an episode and the next publish dies part-way: the retry repairs it."""
+        self.add_lesson(series, "", True)
+        self.publish()
+        self.add_lesson(series, "", True)
+        self.publish_fails_then_retry(failure)
+
+    @rule(series=st.sampled_from(["Elasticsearch", "Kafka"]))
+    def new_episode_upload_dies_before_the_feed(self, series):
+        """The audio upload of a new episode dies: the live feed must not name audio that is not there."""
+        self.add_lesson(series, "", True)
+        self.publish()
+        self.add_lesson(series, "", True)
+        self.publish_fails_then_retry(("copyto", "episodes/", 0))
+
+    @rule(failure=st.sampled_from(FAILURES))
+    def publish_fails_then_retry(self, failure):
+        """A publish dies at one rclone step (the step never runs); the user runs it again."""
+        op, target, nth = failure
         real = subprocess.run
+        seen = []
 
         def wrapped(cmd, **kw):
-            if cmd[:1] == ["rclone"] and rclone_step(cmd) == step:
-                injected.append(step)
-                return subprocess.CompletedProcess(cmd, 1, "", "injected failure")
+            if cmd[0] == "rclone" and cmd[1] == op and target in (cmd[3] if op == "copyto" else cmd[-1]):
+                seen.append(cmd)
+                if len(seen) == nth + 1:
+                    return subprocess.CompletedProcess(cmd, 1, "", "injected failure")
             return real(cmd, **kw)
 
-        feed_mod.subprocess.run = wrapped
+        before = self._live_guids()
+        gone = before - {m["id"] for m in self.lessons.values()}
+        subprocess.run = wrapped
         try:
-            res = self._run("publish", "--json")
+            res = self._run("publish", "--json", *(["--remove"] if gone else []))
         finally:
-            feed_mod.subprocess.run = real
-        if not injected:  # e.g. nothing to prune: the step never came up and the publish succeeded
+            subprocess.run = real
+        if len(seen) > nth:
+            assert res.exit_code == 1 and "injected failure" in json.loads(res.stdout)["error"], res.output
+        else:  # that step never came up (nothing to upload or delete): the publish simply succeeded
             assert res.exit_code == 0, res.output
-            self._published()
-            return
-        assert res.exit_code == 1 and "injected failure" in json.loads(res.stdout)["error"], res.output
-        if step in ("manifest", "delete"):  # feed.xml (and for delete the manifest and its cache) went out
-            self.remote_guids = set(self._current())
-            self.published_once = True
-        if step == "delete":
-            self.cache = self._current()
-        # files the failed publish uploaded or could not prune are allowed to stay unlisted until a manifest lists them
-        self.leaked |= self._remote_files() - self._remote_manifest_files() - SPECIAL - self.foreign
+        self.clean = False
+        self.live_feed_is_complete_and_dates_are_stable()  # the invariants also hold between failure and retry
+        self.objects_outlive_their_last_reference_by_seven_days()
+        self.publish()
 
-    def _published(self):
-        self.remote_guids = set(self._current())
-        self.cache = self._current()
-        self.published_once = True
+    @rule()
+    def delete_remote_feed(self):
+        """The live feed.xml is lost: publish refuses while episode objects remain; restoring it repairs."""
+        if not (self.bucket / "feed.xml").exists():
+            return
+        self.saved_feed = (self.bucket / "feed.xml").read_bytes()
+        (self.bucket / "feed.xml").unlink()
+        self.clean = False
+        episode_objects = any(f.startswith("episodes/") for f in self._files())
+        if episode_objects:
+            res = self._run("publish", "--remove", "--json")
+            assert res.exit_code == 1 and "feed lost" in json.loads(res.stdout)["error"], res.output
+            assert "feed.xml" not in self._files()
+            (self.bucket / "feed.xml").write_bytes(self.saved_feed)
+        else:  # nothing under the prefix: the next publish is a first publish and dates start over
+            self.dates.clear()
+            self.last_refs = set()
+            self.unreferenced.clear()
+            (self.bucket / "feed.xml").write_bytes(self.saved_feed)
+        self._observe()
 
     # ---- invariants ----------------------------------------------------------------------------------
+    def _observe(self) -> None:
+        """Track what the live feed references, for the grace-period invariant."""
+        root = self._live()
+        refs = self._refs(root) if root is not None else set()
+        for key in self.last_refs - refs:
+            self.unreferenced.setdefault(key, self.clock)
+        for key in refs:
+            self.unreferenced.pop(key, None)
+        self.last_refs = refs
+
     @invariant()
-    def remote_feed_is_valid_and_resolves(self):
-        root = self._remote_feed()
+    def live_feed_is_complete_and_dates_are_stable(self):
+        self._observe()
+        root = self._live()
+        assert not (self.root / "site").exists() and not (self.bucket / ".published.json").exists()
         if root is None:
-            assert not self.published_once and not self.remote_guids
             return
         assert root.tag == "rss" and root.get("version") == "2.0"
         channel = root.find("channel")
         assert channel.findtext(ITUNES + "author") and channel.find(ITUNES + "image") is not None
-        files = self._remote_files()
+        files = self._files()
         seen = {}
         for item in channel.findall("item"):
             guid = item.findtext("guid")
@@ -341,44 +369,29 @@ class PublishMachine(RuleBasedStateMachine):
             rel = unquote(enc.get("url").removeprefix(PREFIX))
             assert rel in files, f"enclosure {enc.get('url')} does not resolve"
             assert (self.bucket / rel).stat().st_size == int(enc.get("length"))
-        # an episode leaves the feed only through a successful publish after its lesson was deleted
-        assert set(seen) == self.remote_guids
-        # GUID and pubDate never change once published
+        assert self._refs(root) <= files, "the cover does not resolve"
         for guid, date in seen.items():
             assert self.dates.setdefault(guid, date) == date, f"pubDate of {guid} changed"
         for guid in set(self.dates) - set(seen):
             del self.dates[guid]
 
     @invariant()
-    def remote_files_match_manifest(self):
-        files = self._remote_files()
-        assert self.foreign <= files, "publish touched a file it never uploaded"
-        if not (self.bucket / ".published.json").exists():
-            return
-        listed = self._remote_manifest_files()
-        assert listed | SPECIAL <= files
-        # a leak is excused only while the file is unlisted and still there; once a manifest lists it, it is accounted for
-        self.leaked = (self.leaked & files) - listed
-        extra = files - listed - SPECIAL - self.foreign
-        assert extra <= self.leaked, f"unexpected remote files {extra - self.leaked}"
+    def objects_outlive_their_last_reference_by_seven_days(self):
+        files = self._files()
+        for key, since in self.unreferenced.items():
+            if self.clock - since < GRACE:
+                assert key in files, f"{key} was deleted {self.clock - since} after it left the feed"
 
     @invariant()
-    def dry_run_reports_unpublished_changes(self):
-        res = self._run("publish", "--dry-run", "--json")
-        assert res.exit_code == 0, res.output
-        out = json.loads(res.stdout)
-        cur, known = self._current(), self.cache
-        guids = lambda key: sorted(e["guid"] for e in out[key])  # noqa: E731
-        if known is None:
-            assert out["published"] is False and guids("new") == sorted(cur) and not out["changed"] and not out["removed"]
-        else:
-            assert out["published"] is True
-            assert guids("new") == sorted(set(cur) - set(known))
-            assert guids("changed") == sorted(g for g in cur if g in known and known[g] != cur[g])
-            assert guids("removed") == sorted(set(known) - set(cur))
+    def no_unpublished_changes_after_a_successful_publish(self):
+        if not self.clean or self._live() is None:
+            return
+        out = publish_mod.dry_run(self.root, yaml.safe_load((self.root / "podcast.yaml").read_text()))
+        assert out == {"published": True, "new": [], "changed": [], "removed": [], "feed": []}, out
 
 
+PHASES = [p for p in Phase if p is not Phase.shrink] if os.environ.get("PODCAST_NO_SHRINK") else list(Phase)
 PublishMachine.TestCase.settings = settings(
     max_examples=EXAMPLES, stateful_step_count=STEPS, deadline=None, derandomize=not SOAK,
-    suppress_health_check=list(HealthCheck), database=None)
+    suppress_health_check=list(HealthCheck), database=None, phases=PHASES)
 TestPublishMachine = PublishMachine.TestCase

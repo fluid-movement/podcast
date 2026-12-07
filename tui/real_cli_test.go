@@ -16,6 +16,9 @@ func realRunner(t *testing.T) *Runner {
 	if _, err := exec.LookPath("uv"); err != nil {
 		t.Skip("uv not installed")
 	}
+	if _, err := exec.LookPath("rclone"); err != nil {
+		t.Skip("rclone not installed")
+	}
 	repo, err := filepath.Abs("..")
 	if err != nil {
 		t.Fatal(err)
@@ -30,8 +33,12 @@ func realRunner(t *testing.T) *Runner {
 			t.Fatal(err)
 		}
 	}
+	bucket := filepath.Join(dir, "bucket") // a local folder is the bucket prefix: the dry run lists it with rclone
+	if err := os.MkdirAll(bucket, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	write("podcast.yaml", "voice: v1\nlanguage: English\ntts:\n  model: fake-model\n"+
-		"publish:\n  remote: r2:lessons\n  base_url: https://pub.example.dev\n")
+		"publish:\n  remote: "+bucket+"\n  base_url: https://pub.example.dev\n")
 	write("voices/v1.wav", "wav")
 	write("voices/v1.txt", "Reference.\n")
 	write("lessons/s/01-a.md", "---\nid: s-01-a\ntitle: A\nseries: S\n---\n\nSome notes.\n")
@@ -72,7 +79,7 @@ func TestRealCLI(t *testing.T) {
 	if err != nil || json.Unmarshal(raw, &keys) != nil {
 		t.Fatalf("publish --dry-run raw: %s %v", raw, err)
 	}
-	for _, k := range []string{"published", "new", "changed", "removed"} {
+	for _, k := range []string{"published", "new", "changed", "removed", "feed"} {
 		if _, ok := keys[k]; !ok {
 			t.Fatalf("publish --dry-run lacks %q: %s", k, raw)
 		}
