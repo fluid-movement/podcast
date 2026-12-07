@@ -59,3 +59,12 @@
 * [Status and feed](/decisions/01M9834BD64XDTZBPHVDY688VN.md) - The state names are unchanged: done iff the MP3 for the current plan exists, otherwise audio-outdated if any other MP3 of the lesson exists, otherwise needs-audio.
 * [Render work files live in `cache/tmp`, and nothing writes to `build/`](/decisions/01M9834BD69QHT48A91HYEEZMP.md) - Candidate try-wavs, full.wav, ffmetadata and the tmp MP3 go in `cache/tmp/`, a different directory from `episodes/`.
 * [`_encode` signature changed to `(wav, out, chapters, total, plan)`](/decisions/01M9834BD6EKVBKK9QRNCS6XZP.md) - It writes no title/artist/album/genre/track tags.
+* [Missing `body_sha` or `inputs` count as unknown, not stale](/decisions/01M983VDM4DZTP47FZ39PZAZB6.md) - - A script with no `inputs` is never stale.
+* [Body hash ignores outer whitespace](/decisions/01M983VDM4EC6SNBDW7RVA28WK.md) - `inputs` uses `body.strip()` of the notes and the script, so editor whitespace changes stale nothing.
+* [Script frontmatter has a fourth field, `writer`](/decisions/01M983VDM4NTJT5TK1SNVCGA9T.md) - The brief says `{id, inputs, body_sha}`, but the "N scripts written with an older prompt or model" notice needs a record of the prompt and model each script was written with.
+* [`podcast script` regenerates stale scripts without `--force`](/decisions/01M983VDM4Y4HCXME8T23MM6RY.md) - The brief says regenerating a hand-edited script "refuses without --force".
+* [Checks, ids and the stale `--force` flag](/decisions/01M983VDM52CGCNFK83KK9V5T5.md) - - Id validity is checked by `check_lesson`: lowercase letters, digits and single hyphens.
+* [Feed object name](/decisions/01M983VDM559Z028NR02ZTW4EE.md) - The enclosure is now `episodes/<id>-<sha10>.mp3`, flat instead of `episodes/<series>/<slug>-...`.
+* [Script pairing](/decisions/01M983VDM58JJJXMM4RQQ5AN59.md) - 1.
+* [Status for a lesson with no id](/decisions/01M983VDM5BBYC6CRN0JG8N5XB.md) - It still works and the problems list carries the paste hint.
+* [Where the notices appear](/decisions/01M983VDM5H8JCH0GQSWNWEYX2.md) - - `status` text prints one notice line at the end.

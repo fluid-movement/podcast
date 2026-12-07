@@ -1,8 +1,8 @@
-- [ ] check, script and render refuse a lesson without id and print the exact id line to paste; the CLI never writes notes (test: notes mtime unchanged after every command)
-- [ ] Renaming or moving notes to another series keeps id, script pairing, audio state and GUID (test; mutation: pair scripts by file stem)
-- [ ] Duplicate ids are reported by check naming both notes files; lesson_collisions is gone
-- [ ] Script stale iff inputs (notes body, prompt key, audience, length) change; title, series or episode edits do not stale it and are not in the brief sent to Claude (test; mutation: add title back to inputs)
-- [ ] Regenerating a hand-edited script refuses without --force; with --force the old file is kept as .prev (test; mutation: drop the body_sha check)
-- [ ] A prompt-file or model change shows one project notice and stales no script; check reports an unpinned script.model
-- [ ] podcast status and status --json write nothing: a snapshot of every file's mtime and content is unchanged (test; mutation: reintroduce a write in status)
-- [ ] skills/podcast-lesson writes an id when creating notes; README lesson format documents id; uv run pytest <= 60 s and go test/vet pass
+- [x] check, script and render refuse a lesson without id and print the exact id line to paste; the CLI never writes notes (test: notes mtime unchanged after every command)
+- [x] Renaming or moving notes to another series keeps id, script pairing, audio state and GUID (test; mutation: pair scripts by file stem)
+- [x] Duplicate ids are reported by check naming both notes files; lesson_collisions is gone
+- [x] Script stale iff inputs (notes body, prompt key, audience, length) change; title, series or episode edits do not stale it and are not in the brief sent to Claude (test; mutation: add title back to inputs)
+- [x] Regenerating a hand-edited script refuses without --force; with --force the old file is kept as .prev (test; mutation: drop the body_sha check)
+- [x] A prompt-file or model change shows one project notice and stales no script; check reports an unpinned script.model
+- [x] podcast status and status --json write nothing: a snapshot of every file's mtime and content is unchanged (test; mutation: reintroduce a write in status)
+- [x] skills/podcast-lesson writes an id when creating notes; README lesson format documents id; uv run pytest <= 60 s and go test/vet pass

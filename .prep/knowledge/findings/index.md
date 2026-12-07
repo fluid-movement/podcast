@@ -12,3 +12,5 @@
 * [Skipped cases in test_bad_input_is_one_json_error](/findings/01M982MW12Q4SFKGGPYC6BZADK.md) - - Broken script frontmatter is skipped for feed, publish and `publish --dry-run`.
 * [Mutations each test was shown to fail against](/findings/01M9834BD6WF0JCB6SMFQWJ2FR.md) - Each mutation was applied to `plan.py` or `render.py` and reverted afterwards.
 * [Existing tests were adapted, not loosened](/findings/01M9834BD776Z1TDR9YG2HGFD8.md) - `tests/audio_helpers.py` (`put_audio`, `drop_audio`) places fake MP3s at the current-plan name.
+* [New tests: tests/test_identity.py (17 tests)](/findings/01M983VDM66TWVWE0E7X9B9332.md) - They cover refusal without an id (notes mtime and content unchanged), duplicate ids, moving or renaming notes, inputs staleness, the brief contents, hand-edit protection with `.prev`, the prompt and model notice, the unpinned model, and the status snapshot.
+* [Fixtures were updated for ids](/findings/01M983VDM6AEQJM83MHE56MF09.md) - Every test fixture and `tui/real_cli_test.go` now writes an `id`.
