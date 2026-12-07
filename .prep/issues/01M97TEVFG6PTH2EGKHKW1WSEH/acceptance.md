@@ -1,10 +1,10 @@
-- [ ] Publish keeps every existing pubDate after site/ is deleted (manifest fetched from the remote); a podcast feed preview or failed upload records no dates (tests)
-- [ ] Malformed remote manifest (wrong types, unparsable or naive dates) gives a clear error naming the problem, no traceback
-- [ ] Upload order is audio+cover, feed.xml, manifest, then prune; failure injected after each step leaves the remote feed referencing only existing files (tests with local rclone destination)
-- [ ] After a successful publish the remote holds exactly the files the manifest lists plus files publish never uploaded; superseded MP3s and old covers are deleted
-- [ ] Stray files in site/ (.DS_Store, cover.tmp) are never uploaded
-- [ ] A truncated or wrong site/ copy is detected and replaced; feed size/hash come from the copied bytes (test)
-- [ ] A second concurrent feed/publish fails fast with 'publish already running' (test)
-- [ ] feed/publish never print a traceback for expected failures; with --json errors are JSON
-- [ ] publish --json reports episodes, new, updated, pruned and feed URL; a no-upload mode reports unpublished new/changed/removed episodes vs the last published manifest
-- [ ] README documents pruning, the manifest and rename behaviour; uv run pytest passes
+- [x] Publish keeps every existing pubDate after site/ is deleted (manifest fetched from the remote); a podcast feed preview or failed upload records no dates (tests)
+- [x] Malformed remote manifest (wrong types, unparsable or naive dates) gives a clear error naming the problem, no traceback
+- [x] Upload order is audio+cover, feed.xml, manifest, then prune; failure injected after each step leaves the remote feed referencing only existing files (tests with local rclone destination)
+- [x] After a successful publish the remote holds exactly the files the manifest lists plus files publish never uploaded; superseded MP3s and old covers are deleted
+- [x] Stray files in site/ (.DS_Store, cover.tmp) are never uploaded
+- [x] A truncated or wrong site/ copy is detected and replaced; feed size/hash come from the copied bytes (test)
+- [x] A second concurrent feed/publish fails fast with 'publish already running' (test)
+- [x] feed/publish never print a traceback for expected failures; with --json errors are JSON
+- [x] publish --json reports episodes, new, updated, pruned and feed URL; a no-upload mode reports unpublished new/changed/removed episodes vs the last published manifest
+- [x] README documents pruning, the manifest and rename behaviour; uv run pytest passes
