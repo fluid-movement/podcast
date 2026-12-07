@@ -1,0 +1,5 @@
+- [x] publish uploads one chapters JSON per episode that has chapters, named after its MP3, with Content-Type application/json+chapters, valid per JSON Chapters 1.2.0 (version, chapters with startTime in seconds and title, ascending)
+- [x] each such feed item has <podcast:chapters url=... type="application/json+chapters"/> and the channel declares xmlns:podcast="https://podcastindex.org/namespace/1.0"; items without chapters have no tag
+- [x] chapter JSON objects follow the MP3 lifecycle: not re-uploaded when present, retired and pruned with the grace period when their episode leaves the feed, never pruned while referenced
+- [x] live items carried over from the live feed keep a working chapters tag; re-publishing an unchanged project uploads nothing and changes no item
+- [x] tests cover JSON content, feed tag and namespace, upload and prune, each shown to fail against a named mutation; full checks pass within the 60 s pytest budget
