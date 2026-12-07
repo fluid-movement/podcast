@@ -242,7 +242,7 @@ def test_publish_uploads_audio_before_feed(project, monkeypatch):
     assert res.exit_code == 0, res.output
     out = json.loads(res.stdout)
     assert out["published"] and out["remote"] == "r2:lessons"
-    fetch, copy, feed, manifest = fake.calls
+    fetch, _feedfetch, copy, feed, manifest = fake.calls
     assert fetch[1] == "copyto" and fetch[2] == "r2:lessons/.published.json"
     assert copy[1] == "copy" and copy[3] == "r2:lessons" and "--checksum" in copy and "--files-from" in copy
     assert feed[1] == "copyto" and feed[2].endswith("site/feed.xml") and feed[3] == "r2:lessons/feed.xml"
@@ -268,11 +268,11 @@ def test_publish_failures_are_clear(project, monkeypatch):
     assert res.exit_code == 1 and "publish.base_url" in res.output
 
     _edit_config(project, base_url=PREFIX)
-    fake = FakeRclone(fail_on=2)
+    fake = FakeRclone(fail_on=3)
     monkeypatch.setattr(feed_mod.subprocess, "run", fake)
     res = runner.invoke(app, ["publish"])
     assert res.exit_code == 1 and "rclone failed" in res.output and "boom" in res.output
-    assert len(fake.calls) == 2  # feed.xml is not uploaded after a failed audio upload
+    assert len(fake.calls) == 3  # feed.xml is not uploaded after a failed audio upload
     assert not (project / "site" / ".published.json").exists()  # a failed upload records no dates
 
 
@@ -459,7 +459,7 @@ def test_r2_bucket_from_env_file(project, monkeypatch, no_r2_env):
     res = runner.invoke(app, ["publish", "--json"])
     assert res.exit_code == 0, res.output
     assert json.loads(res.stdout)["remote"] == "podcastr2:lessons/feed"
-    fetch, copy, feed, _ = fake.calls
+    fetch, _feedfetch, copy, feed, _ = fake.calls
     assert copy[3] == "podcastr2:lessons/feed" and feed[3] == "podcastr2:lessons/feed/feed.xml"
     env = fake.envs[0]
     assert env["RCLONE_CONFIG_PODCASTR2_TYPE"] == "s3"
@@ -526,7 +526,7 @@ def test_explicit_remote_ignores_r2_keys(project, monkeypatch, no_r2_env):
     monkeypatch.setattr(feed_mod.subprocess, "run", fake)
     monkeypatch.setattr(feed_mod.shutil, "which", lambda n: "/usr/bin/" + n)
     assert runner.invoke(app, ["publish"]).exit_code == 0
-    assert fake.calls[1][3] == "r2:lessons" and "RCLONE_CONFIG_PODCASTR2_TYPE" not in fake.envs[0]
+    assert fake.calls[2][3] == "r2:lessons" and "RCLONE_CONFIG_PODCASTR2_TYPE" not in fake.envs[0]
     assert runner.invoke(app, ["check"]).exit_code == 0
 
 
@@ -763,3 +763,26 @@ def test_legacy_local_state_seeds_first_publish_only(project, monkeypatch):
     monkeypatch.setattr(feed_mod.shutil, "which", lambda n: "/usr/bin/" + n)
     assert runner.invoke(app, ["publish"]).exit_code == 0
     assert "2020" in _items(project)["elasticsearch/01-find"].findtext("pubDate")
+
+
+@needs_rclone
+def test_missing_manifest_with_live_feed_keeps_dates(project):
+    dest = _local_remote(project)
+    _lesson(project, "01-find", "A", 1, b"a")
+    _publish(project)
+    first = _items(project)["elasticsearch/01-find"].findtext("pubDate")
+    (dest / ".published.json").unlink()
+    shutil.rmtree(project / "site")
+    out = _publish(project, now=T0 + timedelta(days=30))
+    assert _items(project)["elasticsearch/01-find"].findtext("pubDate") == first
+    assert out["new_episodes"] == 0 and out["pruned"] == []
+
+
+@needs_rclone
+def test_unparsable_remote_feed_without_manifest_is_a_clear_error(project):
+    dest = _local_remote(project)
+    _lesson(project, "01-find", "A", 1, b"a")
+    (dest / "feed.xml").write_text("<rss><broken")
+    res = runner.invoke(app, ["publish"])
+    assert res.exit_code == 1 and "feed.xml" in res.output and "cannot be parsed" in res.output
+    assert "Traceback" not in res.output and not (project / "site" / ".published.json").exists()

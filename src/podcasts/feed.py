@@ -607,14 +607,41 @@ def _run_rclone(cmd: list[str], env: dict, creds: dict[str, str], ok: tuple[int,
     return res
 
 
-def _fetch_manifest(remote: str, env: dict, creds: dict[str, str], site: Path) -> Manifest | None:
-    """The manifest in the bucket; None when there is none yet (first publish)."""
+def _fetch_text(remote: str, name: str, env: dict, creds: dict[str, str], site: Path) -> str | None:
+    """A small file from the bucket; None when it is not there. Any other rclone failure raises."""
     with tempfile.TemporaryDirectory(dir=site, prefix=".fetch-") as tmp:
-        dest = Path(tmp) / STATE_FILE
-        _run_rclone(["rclone", "copyto", _dest(remote, STATE_FILE), str(dest)], env, creds, ok=(0, 3, 4))
-        if not dest.is_file():
-            return None
-        return parse_manifest(dest.read_text(), _dest(remote, STATE_FILE))
+        dest = Path(tmp) / name
+        _run_rclone(["rclone", "copyto", _dest(remote, name), str(dest)], env, creds, ok=(0, 3, 4))
+        return dest.read_text() if dest.is_file() else None
+
+
+def _fetch_manifest(remote: str, env: dict, creds: dict[str, str], site: Path) -> Manifest | None:
+    """The manifest in the bucket; None when there is none yet."""
+    text = _fetch_text(remote, STATE_FILE, env, creds, site)
+    return None if text is None else parse_manifest(text, _dest(remote, STATE_FILE))
+
+
+def _manifest_from_feed(text: str, where: str) -> Manifest:
+    """Recover GUID -> pubDate from a live feed.xml, so no published episode is ever re-dated."""
+    from email.utils import parsedate_to_datetime
+
+    try:
+        root = ET.fromstring(text.encode())
+    except ET.ParseError as e:
+        raise FeedError(f"{where} exists but cannot be parsed ({e}); fix or delete it, "
+                        "publish will not re-date published episodes") from e
+    episodes: dict[str, dict] = {}
+    for item in root.iter("item"):
+        guid, date = item.findtext("guid"), item.findtext("pubDate")
+        try:
+            when = parsedate_to_datetime(date or "")
+        except (TypeError, ValueError):
+            when = None
+        if not guid or when is None or when.tzinfo is None:
+            raise FeedError(f"{where} has an item without a usable guid and pubDate ({guid!r}, {date!r}); "
+                            "fix or delete it, publish will not re-date published episodes")
+        episodes[guid] = {"pub_date": when.isoformat(), "audio": None}
+    return Manifest(episodes)
 
 
 def _files_from(site: Path, names: list[str]) -> Path:
@@ -634,8 +661,10 @@ def publish_site(root: Path, config: dict, now: datetime | None = None) -> dict:
     with site_lock(site):
         previous = _fetch_manifest(remote, env, creds, site)
         seeded = previous is None
-        if seeded:  # first publish: a manifest cached locally only seeds the dates
-            previous = load_cached_manifest(site)
+        if seeded:  # no manifest in the bucket: a live feed.xml still holds the dates, else a local cache seeds
+            live = _fetch_text(remote, FEED_FILE, env, creds, site)
+            previous = (_manifest_from_feed(live, _dest(remote, FEED_FILE)) if live is not None
+                        else load_cached_manifest(site))
         summary = _build_locked(root, config, base, episodes, previous or Manifest(), now)
         new: Manifest = summary.pop("_manifest")
         listing = _files_from(site, sorted(new.files()))
