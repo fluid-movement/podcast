@@ -68,3 +68,19 @@
 * [Script pairing](/decisions/01M983VDM58JJJXMM4RQQ5AN59.md) - 1.
 * [Status for a lesson with no id](/decisions/01M983VDM5BBYC6CRN0JG8N5XB.md) - It still works and the problems list carries the paste hint.
 * [Where the notices appear](/decisions/01M983VDM5H8JCH0GQSWNWEYX2.md) - - `status` text prints one notice line at the end.
+* [Verdicts first, then writes in a fixed order](/decisions/01M98952GXGVKN20CFCQ2ECDN6.md) - `compute()` only reads.
+* [Id and script content](/decisions/01M98952GY5GESXW5BH47MAHYW.md) - The id is the notes' existing `id`, else `suggested_id` (series-slug + file-slug).
+* [Legacy comparisons strip migration-added fields](/decisions/01M98952GYCZ7G4P6MRZY0VJQF.md) - `strip_added` removes the `id` line from notes before the whole-file legacy hash.
+* [Unmatched MP3 is copied to episodes/<id>.000000000000.mp3](/decisions/01M98952GYFC9YR3XMVFCH7XE6.md) - Conflict with the brief's "leave it".
+* [Chunks are mapped from each old chunk's json text](/decisions/01M98952GYNCPJ6W195G0F46EY.md) - For each `build/<series>/<slug>/chunks/<k>.wav`, take the text from its json and recompute the legacy key (with `str(tts.get("temperature"))`, as the old code did).
+* [The render moves itself into its own session](/decisions/01M9895BTQ8DJQHG2ADG7X08AH.md) - `podcast render` starts a copy of itself as a child with `start_new_session=True` and waits for it.
+* [Lock file content and try-lock](/decisions/01M9895BTR5S49X9JX14BKXRKN.md) - The holder writes `{"pid","lessons"}` after taking the lock.
+* [`jobs --json` shape](/decisions/01M9895BTRC01VGERZS1WY0448.md) - It prints a list with 0 or 1 entries, with the same keys as before.
+* [Cancel](/decisions/01M9895BTRE25VSZR2ARG2716K.md) - `podcast cancel` takes no argument.
+* [Log format](/decisions/01M9895BTRYPHKRJ35K3MR0HA1.md) - `cache/render.log` is rewritten at the start of each render, only after the lock is acquired, so a refused render leaves the holder's log alone.
+* [TUI](/decisions/01M9895BTSYNB836JPV6RM6AFC.md) - - The jobs view `J` is gone, along with the per-lesson busy check, attach and the ownJobs map.
+* [Verdicts first, then writes in a fixed order](/decisions/01M989BV1AJ4TDR3D7ENCPHM35.md) - `compute()` only reads.
+* [Legacy comparisons strip migration-added fields](/decisions/01M989BV1AXD4TCS0QW6E7RFEE.md) - `strip_added` removes the `id` line from notes before the whole-file legacy hash.
+* [Chunks are mapped from each old chunk's json text](/decisions/01M989BV1B1P0C4596F8898JTG.md) - For each `build/<series>/<slug>/chunks/<k>.wav`, take the text from its json and recompute the legacy key (with `str(tts.get("temperature"))`, as the old code did).
+* [Id and script content](/decisions/01M989BV1BD1QAAR3NP2XTCT3F.md) - The id is the notes' existing `id`, else `suggested_id` (series-slug + file-slug).
+* [Unmatched MP3 is copied to episodes/<id>.000000000000.mp3](/decisions/01M989BV1BHYNGSN449Z93NGMM.md) - Conflict with the brief's "leave it".

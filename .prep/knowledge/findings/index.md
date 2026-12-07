@@ -14,3 +14,13 @@
 * [Existing tests were adapted, not loosened](/findings/01M9834BD776Z1TDR9YG2HGFD8.md) - `tests/audio_helpers.py` (`put_audio`, `drop_audio`) places fake MP3s at the current-plan name.
 * [New tests: tests/test_identity.py (17 tests)](/findings/01M983VDM66TWVWE0E7X9B9332.md) - They cover refusal without an id (notes mtime and content unchanged), duplicate ids, moving or renaming notes, inputs staleness, the brief contents, hand-edit protection with `.prev`, the prompt and model notice, the unpinned model, and the status snapshot.
 * [Fixtures were updated for ids](/findings/01M983VDM6AEQJM83MHE56MF09.md) - Every test fixture and `tui/real_cli_test.go` now writes an `id`.
+* [Unmatched scripts are not marked stale](/findings/01M98952GZED6MZYT420B85TM2.md) - An unmatched script (legacy notes hash differs from the notes) is left unchanged.
+* [Mutations each test was shown to fail against](/findings/01M98952GZG0VEX0163CCS2AYJ.md) - - Dry-run test: `--apply` forced on (the dry-run guard removed).
+* [Pyc staleness when mutating](/findings/01M98952GZR92ATS79GH3ZA7S8.md) - When mutating a same-size copy of the script within the same second, `scripts/__pycache__` held a stale pyc.
+* [Hand-edited scripts](/findings/01M98952H0AKS4TZVTD4DH316B.md) - A hand-edited script whose notes hash still matches gets `body_sha` of its current body.
+* [Tests are fast](/findings/01M9895BTSEMW7M9TN3Y6HZQ7N.md) - The two ~11 s job tests are gone.
+* [Stray processes during a mutation run](/findings/01M9895BTSMNAJY4VS9NCYK2VV.md) - One mutation run (`start_new_session` dropped) hit the tool timeout and left stray `fake_podcast.py` and `sleep 60` processes.
+* [Mutations each test was shown to fail against](/findings/01M989BV1BNM0R1TM6S99EF4KN.md) - - Dry-run test: `--apply` forced on (the dry-run guard removed).
+* [Pyc staleness when mutating](/findings/01M989BV1C09CD3QQ9XSVNP30H.md) - When mutating a same-size copy of the script within the same second, `scripts/__pycache__` held a stale pyc.
+* [Unmatched scripts are not marked stale](/findings/01M989BV1CQ1CG8794CYWACGDM.md) - An unmatched script (legacy notes hash differs from the notes) is left unchanged.
+* [Hand-edited scripts](/findings/01M989BV1DMGPDQN600JXB5A3X.md) - A hand-edited script whose notes hash still matches gets `body_sha` of its current body.

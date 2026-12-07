@@ -1,6 +1,6 @@
-- [ ] A second podcast render while one runs is refused naming the running lesson ids (test; mutation: replace flock with an exclusive-create file)
-- [ ] kill -9 of a render with slow fake TTS releases the lock, keeps finished chunks, and a restart synthesizes only the missing ones (test)
-- [ ] podcast cancel signals the render's process group, including a child process, and does nothing when no render holds the lock (test; mutation: drop start_new_session)
-- [ ] podcast jobs --json reports the running render from the lock and last JSONL log line, keeps the shape the TUI uses, and reports the running render's own progress after a mid-render edit
-- [ ] Job records, per-lesson locks, stale-lock takeover and queueing are removed; the TUI shows one render panel and badges, no jobs view J; footer hints updated
-- [ ] Renders still outlive the TUI; uv run pytest <= 60 s (the two ~11 s job tests are replaced by fast ones) and go test/vet pass
+- [x] A second podcast render while one runs is refused naming the running lesson ids (test; mutation: replace flock with an exclusive-create file)
+- [x] kill -9 of a render with slow fake TTS releases the lock, keeps finished chunks, and a restart synthesizes only the missing ones (test)
+- [x] podcast cancel signals the render's process group, including a child process, and does nothing when no render holds the lock (test; mutation: drop start_new_session)
+- [x] podcast jobs --json reports the running render from the lock and last JSONL log line, keeps the shape the TUI uses, and reports the running render's own progress after a mid-render edit
+- [x] Job records, per-lesson locks, stale-lock takeover and queueing are removed; the TUI shows one render panel and badges, no jobs view J; footer hints updated
+- [x] Renders still outlive the TUI; uv run pytest <= 60 s (the two ~11 s job tests are replaced by fast ones) and go test/vet pass
