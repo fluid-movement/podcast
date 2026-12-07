@@ -213,10 +213,11 @@ def collect_episodes(root: Path, probe: bool = True) -> list[Episode]:
         raise FormatError(clash)
     episodes = []
     for lesson in loaded:
-        audio = lesson.out_path
-        if not audio.is_file():
+        status = lesson_status(lesson)
+        audio = lesson.root / status["audio"] if status["audio"] else None
+        if audio is None or not audio.is_file():
             continue
-        state = lesson_status(lesson)["state"]
+        state = status["state"]
         seconds = 0.0
         if probe:
             try:

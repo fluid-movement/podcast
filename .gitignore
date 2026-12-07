@@ -4,6 +4,7 @@ __pycache__/
 .env
 # generated audio and caches
 build/
+cache/
 episodes/
 out/
 .claude/worktrees/

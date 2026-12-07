@@ -169,12 +169,9 @@ class Lesson:
         return sha(self.notes.read_text())
 
     @property
-    def out_path(self) -> Path:
-        return self.root / self.config.get("output_dir", "episodes") / _slug(self.series) / f"{self.slug}.mp3"
-
-    @property
-    def build_dir(self) -> Path:
-        return self.root / self.config.get("build_dir", "build") / _slug(self.series) / self.slug
+    def key(self) -> str:
+        """Names the lesson's MP3s (episodes/<key>.<plan12>.mp3). Path-derived until lessons carry an id."""
+        return f"{_slug(self.series)}__{self.slug}"
 
     def pronunciations(self) -> dict[str, str]:
         table: dict[str, str] = {}
@@ -365,10 +362,10 @@ def check_lesson(lesson: Lesson) -> list[str]:
 
 
 def lesson_collisions(lessons: list[Lesson]) -> dict[Path, list[str]]:
-    """Lessons that would share an MP3, build dir or feed GUID, by notes path -> messages naming both files."""
+    """Lessons that would share an MP3 name or feed GUID, by notes path -> messages naming both files."""
     groups: dict[tuple[str, str], list[Lesson]] = {}
     for les in lessons:
-        for what, key in (("MP3 output path", str(les.out_path)), ("build folder", str(les.build_dir)),
+        for what, key in (("MP3 name", les.key),
                           ("feed GUID", f"{_slug(les.series)}/{les.slug}"),
                           ("feed file name", f"{_slug(les.series)}/{_slug(les.slug)}")):
             groups.setdefault((what, key), []).append(les)
@@ -405,20 +402,17 @@ def episode_warnings(lessons: list[Lesson]) -> list[str]:
 
 
 def _migrate_notes_hash(lesson: Lesson) -> None:
-    """Rewrite a script's old whole-file notes_hash to the current one; only that frontmatter line changes.
-
-    render_hash covers the script text, so a stamp that matched before is rewritten to match after."""
-    stamp = lesson.build_dir / "rendered.hash"
-    was_current = stamp.exists() and stamp.read_text().strip() == render_hash(lesson)
+    """Rewrite a script's old whole-file notes_hash to the current one; only that frontmatter line changes."""
     text = lesson.script_path.read_text()
     end = text.find("\n---", 4)
     head = re.sub(r"(?m)^notes_hash:.*$", f"notes_hash: {lesson.notes_hash}", text[:end], count=1)
     lesson.script_path.write_text(head + text[end:])
-    if was_current:
-        stamp.write_text(render_hash(lesson))
 
 
 def lesson_status(lesson: Lesson) -> dict:
+    """State of a lesson. Audio is done iff the MP3 for the current render plan exists."""
+    from .plan import audio_path, chunk_cache_dir, current_audio, episode_files, plan
+
     script_exists = lesson.script_path.exists()
     script_stale = False
     if script_exists:
@@ -427,45 +421,39 @@ def lesson_status(lesson: Lesson) -> dict:
             _migrate_notes_hash(lesson)
             smeta["notes_hash"] = lesson.notes_hash
         script_stale = smeta.get("notes_hash") not in (None, lesson.notes_hash)
-    audio = lesson.out_path
-    audio_stale = False
-    if audio.exists() and script_exists:
-        stamp = lesson.build_dir / "rendered.hash"
-        audio_stale = not stamp.exists() or stamp.read_text().strip() != render_hash(lesson)
+    p = None
+    if script_exists:
+        try:
+            p = plan(lesson)
+        except FormatError:
+            p = None  # unplannable (bad script, missing voice): `problems` says why
+    audio = current_audio(lesson, p)
+    current = p is not None and audio_path(lesson, p).exists()
     if not script_exists:
         state = "needs-script"
     elif script_stale:
         state = "script-outdated"
-    elif not audio.exists():
-        state = "needs-audio"
-    elif audio_stale:
+    elif current:
+        state = "done"
+    elif episode_files(lesson):
         state = "audio-outdated"
     else:
-        state = "done"
+        state = "needs-audio"
+    todo = None
+    if p is not None and not current:
+        todo = len(p.missing_chunks(chunk_cache_dir(lesson.root)))
     problems = check_lesson(lesson)
     return {
         "notes": str(lesson.notes.relative_to(lesson.root)),
         "script": str(lesson.script_path.relative_to(lesson.root)) if script_exists else None,
-        "audio": str(audio.relative_to(lesson.root)) if audio.exists() else None,
+        "audio": str(audio.relative_to(lesson.root)) if audio else None,
         "title": lesson.title,
         "series": lesson.series,
         "state": state,
+        "chunks_to_synthesize": todo,
+        "reencode_only": todo == 0 if todo is not None else None,
         "problems": problems,
     }
-
-
-def render_hash(lesson: Lesson) -> str:
-    """Everything that affects the audio: script text, voice, tts and audio settings, pronunciations."""
-    voice = lesson.config.get("voice")
-    vwav = lesson.root / "voices" / f"{voice}.wav"
-    return sha(
-        lesson.script_path.read_text() if lesson.script_path.exists() else "",
-        vwav.read_bytes() if vwav.exists() else b"",
-        yaml.safe_dump(lesson.config.get("tts"), sort_keys=True),
-        yaml.safe_dump(lesson.config.get("audio"), sort_keys=True),
-        yaml.safe_dump(lesson.pronunciations(), sort_keys=True),
-        lesson.title, lesson.series,
-    )
 
 
 def find_lessons(paths: list[Path]) -> list[Path]:
@@ -516,6 +504,11 @@ def config_report(lesson: Lesson) -> dict:
     wav = lesson.root / "voices" / f"{voice}.wav"
     txt = wav.with_suffix(".txt")
     rel = lambda p: str(p.relative_to(lesson.root))  # noqa: E731
+    from .plan import audio_path, plan
+    try:
+        audio = rel(audio_path(lesson, plan(lesson)))
+    except FormatError:
+        audio = None  # no plan yet (no script, bad script, no voice)
     return {
         "lesson": rel(lesson.notes),
         "title": lesson.title,
@@ -523,7 +516,7 @@ def config_report(lesson: Lesson) -> dict:
         "settings": dict(sorted(settings.items())),
         "voice": {"name": voice, "wav": rel(wav), "transcript": rel(txt),
                   "exists": wav.exists() and txt.exists()},
-        "paths": {"notes": rel(lesson.notes), "script": rel(lesson.script_path), "audio": rel(lesson.out_path)},
+        "paths": {"notes": rel(lesson.notes), "script": rel(lesson.script_path), "audio": audio},
     }
 
 

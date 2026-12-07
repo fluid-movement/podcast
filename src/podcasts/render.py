@@ -11,7 +11,8 @@ from pathlib import Path
 import numpy as np
 
 from .audio import read_wav, trim_silence, write_wav
-from .project import Lesson, apply_pronunciations, parse_script, render_hash, sha
+from .plan import Plan, Step, audio_path, chunk_cache_dir, episode_files, plan
+from .project import FormatError, Lesson, sha
 from .stt import DEFAULT_STT, transcribe, word_error_rate
 
 
@@ -37,20 +38,23 @@ def _synth(model_id: str, text: str, ref_wav: Path, ref_text: str, temperature: 
     return np.concatenate(parts), sr
 
 
-def render_chunk(lesson: Lesson, text: str, cache: Path, log, info: dict | None = None,
-                 on_retry=None) -> Path:
-    """Render one chunk (or reuse the cache), retrying with new seeds until Whisper agrees.
+def _write_atomic(path: Path, data: bytes | str) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_bytes(data if isinstance(data, bytes) else data.encode())
+    tmp.replace(path)
 
-    `info["cached"]` tells the caller whether the cache was used; `on_retry(attempt, wer)` is called
-    each time a try misses the WER target and another one follows.
+
+def render_chunk(lesson: Lesson, p: Plan, step: Step, ref_wav: Path, cache: Path, tmp_dir: Path, log,
+                 info: dict | None = None, on_retry=None) -> Path:
+    """Produce one planned chunk (or reuse the cache), retrying with new seeds until Whisper agrees.
+
+    The chunk is stored under `step.key` only, which the plan computed from the same voice bytes
+    `ref_wav` holds. A stored chunk is never rewritten. `info["cached"]` tells whether the cache was used;
+    `on_retry(attempt, wer)` is called each time a try misses the WER target and another one follows.
     """
     info = info if info is not None else {}
-    tts, chk = lesson.config["tts"], lesson.config.get("check", {})
-    voice = lesson.config["voice"]
-    ref_wav = lesson.root / "voices" / f"{voice}.wav"
-    ref_text = ref_wav.with_suffix(".txt").read_text().strip()
-    model_id = tts["model"]
-    key = sha(model_id, ref_wav.read_bytes(), ref_text, text, str(tts.get("temperature")), str(tts.get("seed")))
+    chk = lesson.config.get("check", {})
+    key, text = step.key, step.text
     out = cache / f"{key}.wav"
     info["cached"] = out.exists()
     if out.exists():
@@ -61,11 +65,9 @@ def render_chunk(lesson: Lesson, text: str, cache: Path, log, info: dict | None 
     retries = int(chk.get("retries", 2))
     best: tuple[float, Path] | None = None
     for attempt in range(retries + 1):
-        seed = int(tts.get("seed", 7)) + attempt
         t0 = time.time()
-        audio, sr = _synth(model_id, text, ref_wav, ref_text, float(tts.get("temperature", 0.8)), seed,
-                           lesson.config.get("language", "English"))
-        cand = cache / f"{key}.try{attempt}.wav"
+        audio, sr = _synth(p.model, text, ref_wav, p.ref_text, p.temperature, p.seed + attempt, p.language)
+        cand = tmp_dir / f"{key}.try{attempt}.wav"
         write_wav(cand, trim_silence(audio, sr), sr)
         heard = transcribe(cand, stt_model) if max_wer < 1 else text
         wer = word_error_rate(text, heard)
@@ -81,27 +83,31 @@ def render_chunk(lesson: Lesson, text: str, cache: Path, log, info: dict | None 
     assert best is not None
     if best[0] > max_wer:
         log(f"  ! chunk {key[:6]} still at WER {best[0]:.2f} after {retries + 1} tries; keeping the best")
-    best[1].replace(out)
-    for leftover in cache.glob(f"{key}.try*.wav"):
+    cache.mkdir(parents=True, exist_ok=True)
+    _write_atomic(cache / f"{key}.json", json.dumps({"text": text, "wer": round(best[0], 3)}))
+    best[1].replace(out)  # the wav appears last: a cached wav always has its json
+    for leftover in tmp_dir.glob(f"{key}.try*.wav"):
         leftover.unlink()
-    (cache / f"{key}.json").write_text(json.dumps({"text": text, "wer": round(best[0], 3)}))
     return out
 
 
 def render_lesson(lesson: Lesson, log=print, emit=None) -> Path:
-    """Render a lesson. `emit(event, **fields)` receives progress events for front ends."""
+    """Render a lesson by executing its plan. `emit(event, **fields)` receives progress events for front ends."""
     emit = emit or (lambda event, **fields: None)
-    stamp = render_hash(lesson)  # the inputs this render reads; an edit during the render stays outdated
-    tts, audio_cfg = lesson.config["tts"], lesson.config.get("audio", {})
-    sections, problems = parse_script(lesson.script_path.read_text(), int(tts.get("max_chunk_chars", 450)))
-    if problems:
-        raise RuntimeError("script format problems: " + "; ".join(problems))
-    table = lesson.pronunciations()
-    cache = lesson.build_dir / "chunks"
+    try:
+        p = plan(lesson)  # computed once, here: an edit during the render leaves the lesson outdated
+    except FormatError as e:
+        raise RuntimeError(str(e)) from e
+    audio_cfg = lesson.config.get("audio") or {}
+    cache = chunk_cache_dir(lesson.root)
+    tmp_dir = lesson.root / "cache" / "tmp"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
     cache.mkdir(parents=True, exist_ok=True)
+    ref_wav = tmp_dir / f"{lesson.key}.{p.plan12}.ref.wav"  # the voice bytes the plan keyed, not the live file
+    ref_wav.write_bytes(p.ref_bytes)
 
-    speech = [seg for sec in sections for seg in sec.segments if seg.kind == "speech"]
-    log(f"{len(sections)} sections, {len(speech)} chunks")
+    speech = p.chunks
+    log(f"{sum(s.kind == 'chapter' for s in p.steps)} sections, {len(speech)} chunks")
     emit("lesson_start", lesson=lesson.slug, total_chunks=len(speech))
     sr = None
     pieces: list[np.ndarray] = []
@@ -109,41 +115,44 @@ def render_lesson(lesson: Lesson, log=print, emit=None) -> Path:
     pause = lambda s: np.zeros(int((sr or 24000) * s), dtype=np.float32)  # noqa: E731
     elapsed = 0.0
     done = 0
-    for si, sec in enumerate(sections):
-        if si > 0:
-            pieces.append(pause(audio_cfg.get("section_pause", 1.6)))
-            elapsed += audio_cfg.get("section_pause", 1.6)
-        chapters.append((sec.title, elapsed))
-        for gi, seg in enumerate(sec.segments):
-            if seg.kind == "pause":
-                pieces.append(pause(seg.seconds))
-                elapsed += seg.seconds
-                continue
-            done += 1
-            log(f"chunk {done}/{len(speech)} [{sec.title}]")
-            info: dict = {}
-            wav = render_chunk(lesson, apply_pronunciations(seg.text, table), cache, log, info,
-                               on_retry=lambda attempt, wer, n=done: emit(
-                                   "retry", lesson=lesson.slug, index=n, attempt=attempt, wer=round(wer, 3)))
-            samples, chunk_sr = read_wav(wav)
-            emit("chunk", lesson=lesson.slug, index=done, total=len(speech), cached=info["cached"], section=sec.title,
-                 seconds_audio=round(len(samples) / chunk_sr, 2))
-            if sr is None:
-                sr = chunk_sr
-            pieces.append(samples)
-            elapsed += len(samples) / sr
-            last = gi == len(sec.segments) - 1
-            if not last:
-                gap = audio_cfg.get("paragraph_pause", 0.7) if seg.paragraph_end else audio_cfg.get("sentence_pause", 0.25)
-                pieces.append(pause(gap))
-                elapsed += gap
+    section = ""
+    try:
+        for step in p.steps:
+            if step.kind == "chapter":
+                section = step.title
+                chapters.append((step.title, elapsed))
+            elif step.kind == "pause":
+                pieces.append(pause(step.seconds))
+                elapsed += step.seconds
+            else:
+                done += 1
+                log(f"chunk {done}/{len(speech)} [{section}]")
+                info: dict = {}
+                wav = render_chunk(lesson, p, step, ref_wav, cache, tmp_dir, log, info,
+                                   on_retry=lambda attempt, wer, n=done: emit(
+                                       "retry", lesson=lesson.slug, index=n, attempt=attempt, wer=round(wer, 3)))
+                samples, chunk_sr = read_wav(wav)
+                emit("chunk", lesson=lesson.slug, index=done, total=len(speech), cached=info["cached"],
+                     section=section, seconds_audio=round(len(samples) / chunk_sr, 2))
+                if sr is None:
+                    sr = chunk_sr
+                pieces.append(samples)
+                elapsed += len(samples) / sr
 
-    full = lesson.build_dir / "full.wav"
-    write_wav(full, np.concatenate(pieces), sr or 24000)
-    out = lesson.out_path
-    emit("encoding", lesson=lesson.slug)
-    _encode(full, out, lesson, chapters, elapsed, audio_cfg)
-    (lesson.build_dir / "rendered.hash").write_text(stamp)
+        full = tmp_dir / f"{lesson.key}.{p.plan12}.full.wav"
+        write_wav(full, np.concatenate(pieces), sr or 24000)
+        emit("encoding", lesson=lesson.slug)
+        out = audio_path(lesson, p)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        tmp_mp3 = tmp_dir / f"{lesson.key}.{p.plan12}.mp3"  # another directory: never matches episodes/<key>.*.mp3
+        _encode(full, tmp_mp3, chapters, elapsed, p)
+        tmp_mp3.replace(out)
+        for old in episode_files(lesson):
+            if old != out:
+                old.unlink()
+        full.unlink(missing_ok=True)
+    finally:
+        ref_wav.unlink(missing_ok=True)
     log(f"{elapsed / 60:.1f} min of audio")
     emit("lesson_done", lesson=lesson.slug, audio=str(out.relative_to(lesson.root)),
          minutes=round(elapsed / 60, 2))
@@ -177,25 +186,23 @@ def preview_voice(root: Path, voice: str, text: str | None = None) -> Path:
     return out
 
 
-def _encode(wav: Path, out: Path, lesson: Lesson, chapters, total: float, cfg: dict) -> None:
-    out.parent.mkdir(parents=True, exist_ok=True)
+def _encode(wav: Path, out: Path, chapters, total: float, p: Plan) -> None:
+    """WAV -> MP3 with chapters. No ID3 text tags: title, series and artist live only in the feed."""
     esc = lambda s: str(s).replace("\\", "\\\\").replace("=", "\\=").replace(";", "\\;").replace("#", "\\#").replace("\n", " ")  # noqa: E731
-    meta = [";FFMETADATA1", f"title={esc(lesson.title)}", f"album={esc(lesson.series)}",
-            f"artist={esc(cfg.get('artist', 'Audio Lessons'))}", "genre=Podcast"]
-    if lesson.meta.get("episode"):
-        meta.append(f"track={lesson.meta['episode']}")
+    meta = [";FFMETADATA1"]
     for i, (title, start) in enumerate(chapters):
         end = chapters[i + 1][1] if i + 1 < len(chapters) else total
         meta += ["", "[CHAPTER]", "TIMEBASE=1/1000", f"START={int(start * 1000)}", f"END={int(end * 1000)}",
                  f"title={esc(title)}"]
-    meta_file = wav.with_name("ffmetadata.txt")
+    meta_file = wav.with_suffix(".ffmetadata.txt")
     meta_file.write_text("\n".join(meta) + "\n")
-    tmp = out.with_suffix(".tmp.mp3")
     cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", str(wav), "-i", str(meta_file),
            "-map", "0:a", "-map_metadata", "1", "-map_chapters", "1",
-           "-af", f"loudnorm=I={cfg.get('loudness', -16)}:TP=-1.5:LRA=11", "-ar", "44100",
-           "-c:a", "libmp3lame", "-b:a", str(cfg.get("bitrate", "128k")), "-id3v2_version", "3", str(tmp)]
-    res = subprocess.run(cmd, capture_output=True, text=True)
+           "-af", f"loudnorm=I={p.loudness}:TP=-1.5:LRA=11", "-ar", "44100",
+           "-c:a", "libmp3lame", "-b:a", p.bitrate, "-id3v2_version", "3", str(out)]
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True)
+    finally:
+        meta_file.unlink(missing_ok=True)
     if res.returncode != 0:
         raise RuntimeError(f"ffmpeg failed: {res.stderr.strip()}")
-    tmp.replace(out)

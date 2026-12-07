@@ -9,7 +9,7 @@ lessons/<series>/NN-name.md          your notes (outline or article) + frontmatt
 lessons/<series>/NN-name.script.md   spoken script: ## chapters, paragraphs, [pause 4s]
         │  podcast render            Qwen3-TTS clones voices/<voice>.wav per paragraph,
         ▼                            Whisper re-checks each chunk, ffmpeg assembles
-episodes/<series>/NN-name.mp3        -16 LUFS, ID3 tags, one chapter per section
+episodes/<series>__NN-name.<plan12>.mp3   -16 LUFS, one chapter per section; chunks cached in cache/chunks/
 ```
 
 ## Setup

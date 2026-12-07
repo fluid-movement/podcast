@@ -25,7 +25,8 @@ from typer.testing import CliRunner
 
 from podcasts import feed as feed_mod
 from podcasts.cli import app
-from podcasts.project import Lesson, lesson_status, render_hash
+from audio_helpers import put_audio
+from podcasts.project import Lesson, lesson_status
 
 pytestmark = pytest.mark.skipif(not (shutil.which("rclone") and shutil.which("ffmpeg") and shutil.which("ffprobe")),
                                 reason="rclone, ffmpeg and ffprobe are needed")
@@ -140,12 +141,7 @@ class PublishMachine(RuleBasedStateMachine):
     def _render(self, slug: str) -> None:
         lesson = Lesson.load(self._path(slug))
         self.render_ids += 1
-        lesson.out_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = lesson.out_path.with_suffix(".tmp")
-        tmp.write_bytes(fake_mp3(self.render_ids))
-        tmp.replace(lesson.out_path)
-        lesson.build_dir.mkdir(parents=True, exist_ok=True)
-        (lesson.build_dir / "rendered.hash").write_text(render_hash(lesson))
+        put_audio(lesson, fake_mp3(self.render_ids))
         self.lessons[slug]["rid"] = self.render_ids
 
     def _guid(self, slug: str) -> str:

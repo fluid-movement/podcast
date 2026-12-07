@@ -99,7 +99,12 @@ def status(paths: Paths = None, as_json: Annotated[bool, typer.Option("--json")]
     colors = {"done": "green", "needs-audio": "yellow", "needs-script": "yellow"}
     for r in rows:
         typer.secho(f"{r['state']:<16}", fg=colors.get(r["state"], "red"), nl=False)
-        print(f" {r['notes']}  — {r['title']}")
+        print(f" {r['notes']}  — {r['title']}", end="")
+        if r["state"] != "done" and r["chunks_to_synthesize"] is not None:
+            todo = r["chunks_to_synthesize"]
+            print(f"  [{'re-encode only' if todo == 0 else f'{todo} chunks to synthesize'}]")
+        else:
+            print()
         for p in r["problems"]:
             typer.secho(f"{'':17}! {p}", fg="red")
 

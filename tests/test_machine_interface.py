@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import wave
 from pathlib import Path
@@ -58,7 +59,7 @@ def test_config_sources(project):
     assert s["title"]["source"] == "lesson"
     assert data["voice"]["name"] == "v1" and data["voice"]["exists"]
     assert data["paths"] == {"notes": "lessons/s/01-a.md", "script": "lessons/s/01-a.script.md",
-                             "audio": "episodes/s/01-a.mp3"}
+                             "audio": None}  # no script yet: no plan
     assert data["state"] == "needs-script"
 
 
@@ -160,7 +161,7 @@ def test_render_progress_events(project, monkeypatch):
     assert [c["index"] for c in chunks] == [1, 2, 3] and all(c["total"] == 3 for c in chunks)
     assert not any(c["cached"] for c in chunks) and chunks[0]["seconds_audio"] > 0
     assert kinds[-2:] == ["encoding", "lesson_done"]
-    assert ev[-1]["audio"] == "episodes/s/01-a.mp3"
+    assert re.fullmatch(r"episodes/s__01-a\.[0-9a-f]{12}\.mp3", ev[-1]["audio"])
 
     # second run with --force re-assembles from the chunk cache
     res = runner.invoke(app, ["render", str(lesson), "--progress-json", "--force"])

@@ -16,7 +16,8 @@ from typer.testing import CliRunner
 
 from podcasts import feed as feed_mod
 from podcasts.cli import app
-from podcasts.project import Lesson, check_lesson, render_hash
+from audio_helpers import drop_audio, put_audio
+from podcasts.project import Lesson, check_lesson
 
 runner = CliRunner()
 ITUNES = "{http://www.itunes.com/dtds/podcast-1.0.dtd}"
@@ -31,10 +32,7 @@ def _lesson(root: Path, slug: str, title: str, episode: int, audio: bytes, extra
     notes.write_text(f'---\ntitle: "{title}"\nseries: Elasticsearch\nepisode: {episode}\n{extra}---\n\nNotes & <more>.\n')
     (d / f"{slug}.script.md").write_text("## Finding documents\n\nHello there.\n\n## Scoring\n\nMore speech.\n")
     lesson = Lesson.load(notes)
-    lesson.out_path.parent.mkdir(parents=True, exist_ok=True)
-    lesson.out_path.write_bytes(audio)
-    lesson.build_dir.mkdir(parents=True, exist_ok=True)
-    (lesson.build_dir / "rendered.hash").write_text(render_hash(lesson))
+    put_audio(lesson, audio)
     return lesson
 
 
@@ -118,7 +116,7 @@ def test_outdated_lessons_stay_in_feed_without_mp3_they_do_not(project):
     assert summary["episodes"] == 2 and set(_items(project)) == guid_before
     states = {i["guid"]: i["state"] for i in summary["items"]}
     assert states["elasticsearch/02-score"] == "audio-outdated" and before["episodes"] == 2
-    stale.out_path.unlink()  # no MP3: not in the feed
+    drop_audio(stale)  # no MP3: not in the feed
     assert set(_items_after(project)) == {"elasticsearch/01-find"}
     stale.notes.unlink()
     stale.script_path.unlink()
@@ -162,7 +160,7 @@ def test_rerender_keeps_guid_and_pubdate_but_changes_url(project):
     old_url = before.find("enclosure").get("url")
 
     # re-render: new audio, same lesson; a new lesson appears later
-    lesson.out_path.write_bytes(b"second render")
+    put_audio(lesson, b"second render")
     _lesson(project, "02-score", "B", 2, b"b")
     _publish(project, now=T0 + timedelta(days=3))
     items = _items(project)
@@ -310,7 +308,7 @@ def _status(lesson_path) -> str:
 
 def _set_hash(lesson: Lesson, value: str) -> None:
     lesson.script_path.write_text(f"---\nnotes_hash: {value}\n---\n\n## A\n\nHello there.\n")
-    (lesson.build_dir / "rendered.hash").write_text(render_hash(lesson))
+    put_audio(lesson, b"mp3")
 
 
 def test_feed_only_edit_keeps_lesson_done(project):
@@ -345,27 +343,6 @@ def test_legacy_script_migrates_and_survives_description_edit(project):
     assert f"notes_hash: {lesson.notes_hash}" in text and text.split("---\n", 2)[2] == body
     lesson.notes.write_text(lesson.notes.read_text().replace("episode: 1\n", "episode: 1\ndescription: Hi\n"))
     assert _status(lesson.notes) == "done"
-
-
-def test_render_stamp_uses_inputs_at_render_start(project, monkeypatch):
-    from podcasts import render as render_mod
-    from podcasts.project import lesson_status
-
-    lesson = _lesson(project, "01-a", "A", 1, b"mp3")
-    before = render_hash(lesson)
-
-    def synth(model_id, text, ref_wav, ref_text, temperature, seed, language):
-        import numpy as np
-        lesson.script_path.write_text(lesson.script_path.read_text() + "\nAn edit during the render.\n")
-        return np.zeros(2400, dtype="float32"), 24000
-
-    monkeypatch.setattr(render_mod, "_synth", synth)
-    monkeypatch.setattr(render_mod, "transcribe", lambda path, model_id=None: "x")
-    monkeypatch.setattr(render_mod, "word_error_rate", lambda a, b: 0.0)
-    monkeypatch.setattr(render_mod, "_encode", lambda wav, out, *a, **k: out.write_bytes(b"mp3"))
-    render_mod.render_lesson(lesson, log=lambda m: None)
-    assert (lesson.build_dir / "rendered.hash").read_text() == before
-    assert lesson_status(Lesson.load(lesson.notes))["state"] == "audio-outdated"
 
 
 def test_slug_transliterates_accents_and_keeps_ascii():
@@ -623,7 +600,7 @@ def test_failure_after_each_step_keeps_remote_feed_valid(project, monkeypatch, s
     dest = _local_remote(project)
     lesson = _lesson(project, "01-find", "A", 1, b"first")
     _publish(project)
-    lesson.out_path.write_bytes(b"second render")
+    put_audio(lesson, b"second render")
     real = subprocess.run
 
     def wrapped(cmd, **kw):
@@ -649,7 +626,7 @@ def test_remote_holds_exactly_manifest_files_plus_foreign_files(project):
     lesson = _lesson(project, "01-find", "A", 1, b"first")
     _publish(project)
     old_files = _remote_files(dest)
-    lesson.out_path.write_bytes(b"second render")
+    put_audio(lesson, b"second render")
     out = _publish(project, now=T0 + timedelta(days=1))
     files = _remote_files(dest)
     manifest = json.loads((dest / ".published.json").read_text())
@@ -662,7 +639,7 @@ def test_remote_holds_exactly_manifest_files_plus_foreign_files(project):
     _publish(project, now=T0 + timedelta(days=2))
     assert old_cover not in _remote_files(dest)
     # an episode whose MP3 is gone is removed from the bucket
-    lesson.out_path.unlink()
+    drop_audio(lesson)
     _publish(project, now=T0 + timedelta(days=3))
     assert not list((dest / "episodes").rglob("*.mp3")) and (dest / "notes.txt").exists()
 
@@ -695,7 +672,7 @@ def test_truncated_site_copy_is_replaced_and_feed_uses_copied_bytes(project, mon
 
     def racy(root, probe=True):
         eps = real(root, probe)
-        lesson.out_path.write_bytes(b"a completely new render")
+        put_audio(lesson, b"a completely new render")
         return eps
 
     monkeypatch.setattr(feed_mod, "collect_episodes", racy)
@@ -744,8 +721,8 @@ def test_dry_run_reports_new_changed_removed_offline(project):
     out = json.loads(runner.invoke(app, ["publish", "--dry-run", "--json"]).stdout)
     assert out == {"published": True, "new": [], "changed": [], "removed": []}
 
-    a.out_path.write_bytes(b"a re-rendered")
-    b.out_path.unlink()
+    put_audio(a, b"a re-rendered")
+    drop_audio(b)
     _lesson(project, "03-new", "C", 3, b"c")
     out = json.loads(runner.invoke(app, ["publish", "--dry-run", "--json"]).stdout)
     assert [e["guid"] for e in out["changed"]] == ["elasticsearch/01-find"]
