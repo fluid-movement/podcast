@@ -1,4 +1,4 @@
-- [ ] Every podcast --json command, on each reproduced bad input (broken script frontmatter, podcast.yaml without tts, podcast.yaml as a list, jobs outside a project) and on any raised exception, prints one {"error": ...} object and exits 1, never a traceback (test per input; mutation: remove the decorator from one command)
-- [ ] Invalid podcast.yaml gives a message naming the key, raised once at load (test; mutation: skip validation)
-- [ ] A Go test runs the real CLI via tests/fake_podcast.py for status, jobs, check and publish --dry-run and parses their JSON (mutation: change one JSON field name in the CLI and see the Go test fail)
-- [ ] Existing JSON success shapes are unchanged; uv run pytest <= 60 s and go test/vet pass
+- [x] Every podcast --json command, on each reproduced bad input (broken script frontmatter, podcast.yaml without tts, podcast.yaml as a list, jobs outside a project) and on any raised exception, prints one {"error": ...} object and exits 1, never a traceback (test per input; mutation: remove the decorator from one command)
+- [x] Invalid podcast.yaml gives a message naming the key, raised once at load (test; mutation: skip validation)
+- [x] A Go test runs the real CLI via tests/fake_podcast.py for status, jobs, check and publish --dry-run and parses their JSON (mutation: change one JSON field name in the CLI and see the Go test fail)
+- [x] Existing JSON success shapes are unchanged; uv run pytest <= 60 s and go test/vet pass

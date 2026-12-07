@@ -7,3 +7,6 @@
 * [`podcast check` without `lessons/`](/findings/01M92STPWWBQKHTA7DQ5141SF4.md) - `lessons/` is gitignored, so a fresh checkout or worktree has no such folder.
 * [Tests and tools](/findings/01M92STPWWGBXC7K5FJ8GJJA1G.md) - `rclone` is not installed on this machine, so `test_publish_to_local_rclone_destination` (a real rclone run against a local directory) is skipped here.
 * [Custom publish.cover size not checked](/findings/01M92SYVFH9ZQMK1BYHXMRE2CY.md) - podcast check only checks the cover's extension and existence, not Apple's 1400px minimum. Low impact; Pocket Casts accepts smaller images.
+* [Mutations each test was shown to fail against](/findings/01M982MW11NKPZBCTRJRYME2CA.md) - - Removed `@_clean_errors` from `status`.
+* [Checks run](/findings/01M982MW12GQJEBM40N7FQHV3P.md) - - `uv run pytest`: 122 passed, 7 skipped, about 38 s.
+* [Skipped cases in test_bad_input_is_one_json_error](/findings/01M982MW12Q4SFKGGPYC6BZADK.md) - - Broken script frontmatter is skipped for feed, publish and `publish --dry-run`.
