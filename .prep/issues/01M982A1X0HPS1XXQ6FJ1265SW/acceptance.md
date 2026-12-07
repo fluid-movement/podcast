@@ -1,0 +1,1 @@
+- [ ] All child issues are done and the user has run scripts/migrate_once.py on their real lessons (dry run, then apply) with status showing their lessons done and 0 chunks to synthesize

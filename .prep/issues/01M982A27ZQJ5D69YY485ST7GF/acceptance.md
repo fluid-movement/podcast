@@ -1,0 +1,9 @@
+- [ ] After every step of every action sequence in the rewritten stateful suite: every enclosure in the live feed exists in the bucket and a GUID's pubDate never changes (mutation: date new items from now for existing GUIDs)
+- [ ] An interrupted publish at each rclone step leaves the previous or new feed live and complete; the next publish repairs leftovers (failure injection skips the step; mutation: PUT feed before uploading audio)
+- [ ] Objects stay at least 7 days after they stop being referenced; older unreferenced objects under the prefix are deleted, including leftovers of failed publishes (test with an injectable clock; mutation: prune without the grace)
+- [ ] lsjson rules: non-zero exit refuses; no feed and no objects publishes as first; no feed but objects present refuses; unparsable feed refuses (tests)
+- [ ] New items get now + i seconds in series order; publish refuses when the newest live date is > 1 day in the future (test)
+- [ ] Live episodes whose lesson is gone are removed only with --remove; without it publish lists them and refuses (test); the TUI asks for confirmation and passes --remove
+- [ ] A lesson with an outdated or never-published MP3 ships its current MP3; a live lesson without an MP3 keeps its live item (test)
+- [ ] publish --dry-run --json reports new/changed/removed incl. title, description and cover changes against the live feed; offline it returns a clear error the TUI shows as offline
+- [ ] No .published.json, local feed copy or site/ remain; podcast feed is removed; README publish section updated; uv run pytest <= 60 s and go test/vet pass
