@@ -52,3 +52,10 @@
 * [ProjectConfig / load_config](/decisions/01M982MW11FR2TTKXEAZAAR9J6.md) - `load_config(root)` requires a mapping, a `tts` mapping with a string `tts.model`, and mappings for any of tts/check/audio/script/publish that are present.
 * [Go real-CLI test calls check through r.output](/decisions/01M982MW11NP2B348H79WTRVQ8.md) - The TUI has no `check` method, so the test calls `r.output("check", "--json")`.
 * [jobs_dir no longer swallows config errors](/decisions/01M982MW11ZHW1NQQTTQZYMCTA.md) - It used to fall back to `build` on any YAML error.
+* [plan_hash covers only what is audible](/decisions/01M9834BD538GMT8F04SRR7NJV.md) - It hashes the ordered steps (chapter titles, pauses with their effective seconds, chunk keys) plus loudness and bitrate.
+* [Chunk key is today's formula plus language, with defaults normalised](/decisions/01M9834BD5BVGAMZ9FAESECDPP.md) - `sha(model, wav bytes, ref_text, text, str(float temperature), str(int seed), language)`.
+* [Lesson key is `<series-slug>__<slug>`](/decisions/01M9834BD5KB1WM0C0BM9Z56YB.md) - `Lesson.key` is path-derived until the identity step lands, and that step replaces it.
+* [The voice wav is read once, by plan(), and synthesis uses a snapshot](/decisions/01M9834BD5P35646C20870WAZQ.md) - Render writes `plan.ref_bytes` to `cache/tmp/<key>.<plan12>.ref.wav` and passes that path to `_synth`, then deletes it.
+* [Status and feed](/decisions/01M9834BD64XDTZBPHVDY688VN.md) - The state names are unchanged: done iff the MP3 for the current plan exists, otherwise audio-outdated if any other MP3 of the lesson exists, otherwise needs-audio.
+* [Render work files live in `cache/tmp`, and nothing writes to `build/`](/decisions/01M9834BD69QHT48A91HYEEZMP.md) - Candidate try-wavs, full.wav, ffmetadata and the tmp MP3 go in `cache/tmp/`, a different directory from `episodes/`.
+* [`_encode` signature changed to `(wav, out, chapters, total, plan)`](/decisions/01M9834BD6EKVBKK9QRNCS6XZP.md) - It writes no title/artist/album/genre/track tags.

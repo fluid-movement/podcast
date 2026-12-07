@@ -1,7 +1,7 @@
-- [ ] plan_hash changes for each audio input (voice wav, voice txt, language, pronunciations, every tts.* and audio.* key, script text) and does not change for title, series, episode, description, artist, check.* or script frontmatter (table test; mutation: drop language from the chunk key)
-- [ ] Rendering twice synthesizes 0 chunks; editing one paragraph synthesizes only its chunks (fake-TTS counter; mutation: include script frontmatter in the plan)
-- [ ] Status and render use the same plan function; status reports chunks_to_synthesize or reencode_only per lesson in status --json
-- [ ] Audio is done iff episodes/<key>.<plan12>.mp3 exists for the current plan; an edit during a render leaves the lesson audio-outdated; a voice wav swap during a render stores no chunk under a key computed from the other wav (tests; mutation: compute the stamp after the render)
-- [ ] Chunks are written tmp-then-rename and never rewritten; after a successful encode the lesson's other MP3s are deleted; the tmp MP3 never matches episodes/<key>.*.mp3
-- [ ] The MP3 has chapters and no ID3 title/artist/album tags (ffprobe test)
-- [ ] uv run pytest <= 60 s and go test/vet pass; build/ and existing user files are not modified
+- [x] plan_hash changes for each audio input (voice wav, voice txt, language, pronunciations, every tts.* and audio.* key, script text) and does not change for title, series, episode, description, artist, check.* or script frontmatter (table test; mutation: drop language from the chunk key)
+- [x] Rendering twice synthesizes 0 chunks; editing one paragraph synthesizes only its chunks (fake-TTS counter; mutation: include script frontmatter in the plan)
+- [x] Status and render use the same plan function; status reports chunks_to_synthesize or reencode_only per lesson in status --json
+- [x] Audio is done iff episodes/<key>.<plan12>.mp3 exists for the current plan; an edit during a render leaves the lesson audio-outdated; a voice wav swap during a render stores no chunk under a key computed from the other wav (tests; mutation: compute the stamp after the render)
+- [x] Chunks are written tmp-then-rename and never rewritten; after a successful encode the lesson's other MP3s are deleted; the tmp MP3 never matches episodes/<key>.*.mp3
+- [x] The MP3 has chapters and no ID3 title/artist/album tags (ffprobe test)
+- [x] uv run pytest <= 60 s and go test/vet pass; build/ and existing user files are not modified

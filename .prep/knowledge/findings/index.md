@@ -10,3 +10,5 @@
 * [Mutations each test was shown to fail against](/findings/01M982MW11NKPZBCTRJRYME2CA.md) - - Removed `@_clean_errors` from `status`.
 * [Checks run](/findings/01M982MW12GQJEBM40N7FQHV3P.md) - - `uv run pytest`: 122 passed, 7 skipped, about 38 s.
 * [Skipped cases in test_bad_input_is_one_json_error](/findings/01M982MW12Q4SFKGGPYC6BZADK.md) - - Broken script frontmatter is skipped for feed, publish and `publish --dry-run`.
+* [Mutations each test was shown to fail against](/findings/01M9834BD6WF0JCB6SMFQWJ2FR.md) - Each mutation was applied to `plan.py` or `render.py` and reverted afterwards.
+* [Existing tests were adapted, not loosened](/findings/01M9834BD776Z1TDR9YG2HGFD8.md) - `tests/audio_helpers.py` (`put_audio`, `drop_audio`) places fake MP3s at the current-plan name.
