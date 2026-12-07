@@ -104,12 +104,52 @@ def test_feed_contents(project):
     assert w == h >= 1400
 
 
-def test_only_up_to_date_lessons(project):
+def test_outdated_lessons_stay_in_feed_without_mp3_they_do_not(project):
     _lesson(project, "01-find", "A", 1, b"a")
     stale = _lesson(project, "02-score", "B", 2, b"b")
+    before = _build(project)
+    guid_before = set(_items(project))
     stale.script_path.write_text("## Changed\n\nNow different.\n")  # audio no longer matches the script
-    assert _build(project)["episodes"] == 1
-    assert set(_items(project)) == {"elasticsearch/01-find"}
+    cfg = yaml.safe_load((project / "podcast.yaml").read_text())
+    cfg["audio"] = {**(cfg.get("audio") or {}), "artist": "Someone else"}  # global audio change
+    (project / "podcast.yaml").write_text(yaml.safe_dump(cfg))
+    summary = _build(project)
+    assert summary["episodes"] == 2 and set(_items(project)) == guid_before
+    states = {i["guid"]: i["state"] for i in summary["items"]}
+    assert states["elasticsearch/02-score"] == "audio-outdated" and before["episodes"] == 2
+    stale.out_path.unlink()  # no MP3: not in the feed
+    assert set(_items_after(project)) == {"elasticsearch/01-find"}
+    stale.notes.unlink()
+    stale.script_path.unlink()
+    assert set(_items_after(project)) == {"elasticsearch/01-find"}
+
+
+def _items_after(root: Path):
+    _build(root)
+    return _items(root)
+
+
+def test_control_characters_and_self_link(project):
+    _lesson(project, "01-find", "Bad\\x0bTitle\\x01", 1, b"a")
+    _build(project)  # parses below
+    tree = ET.parse(project / "site" / "feed.xml")
+    link = tree.getroot().find("channel/{http://www.w3.org/2005/Atom}link")
+    assert link.get("rel") == "self" and link.get("href") == PREFIX + "feed.xml"
+    assert "BadTitle" in _items(project)["elasticsearch/01-find"].findtext("title")
+
+
+def test_url_path_encodes_segments():
+    assert feed_mod.url_path("episodes/a b/c?d#e&f-\u00e9.mp3") == "episodes/a%20b/c%3Fd%23e%26f-%C3%A9.mp3"
+
+
+def test_unreadable_mp3_names_the_lesson(project, monkeypatch):
+    _lesson(project, "01-find", "A", 1, b"a")
+
+    def boom(p):
+        raise feed_mod.FeedError(f"cannot read the duration of {p.name} with ffprobe: bad")
+    monkeypatch.setattr(feed_mod, "probe_duration", boom)
+    res = runner.invoke(app, ["feed"])
+    assert res.exit_code == 1 and "01-find.md" in res.output and "Traceback" not in res.output
 
 
 def test_rerender_keeps_guid_and_pubdate_but_changes_url(project):
@@ -238,6 +278,20 @@ def test_publish_to_local_rclone_destination(project, tmp_path_factory):
     assert res.exit_code == 0, res.output
     assert (dest / "feed.xml").exists() and list((dest / "episodes").rglob("*.mp3"))
     assert not (dest / ".published.json").exists()
+
+
+@pytest.mark.skipif(not shutil.which("rclone"), reason="rclone not installed")
+def test_awkward_file_name_url_resolves_to_uploaded_object(project, tmp_path_factory):
+    from urllib.parse import unquote
+    dest = tmp_path_factory.mktemp("bucket2")
+    lesson = _lesson(project, "01 Intro? #1 & \u00fc", "A", 1, b"audio-bytes")
+    _edit_config(project, remote=str(dest))
+    res = runner.invoke(app, ["publish"])
+    assert res.exit_code == 0, res.output
+    item = _items(project)["elasticsearch/" + lesson.slug]
+    enc = item.find("enclosure")
+    key = unquote(enc.get("url").removeprefix(PREFIX))
+    assert (dest / key).is_file() and (dest / key).stat().st_size == int(enc.get("length"))
 
 
 # ---------- stable identity and status ----------

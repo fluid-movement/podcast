@@ -1,0 +1,1 @@
+- 2026-12-07T08:46:52Z claude-code: Implemented, ready for check: feed includes every lesson with an MP3 (state reported in --json items), percent-encoded enclosure URLs, XML control-char stripping, atom self link, validated episode numbers, ffprobe failures name the lesson.

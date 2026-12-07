@@ -296,7 +296,7 @@ def _report(summary: dict, as_json: bool, lines: list[str]) -> None:
 
 @app.command()
 def feed(as_json: Annotated[bool, typer.Option("--json")] = False):
-    """Build site/ (feed.xml, MP3s, cover) from the rendered, up-to-date episodes. Works offline."""
+    """Build site/ (feed.xml, MP3s, cover) from every lesson that has an MP3. Works offline."""
     from .feed import FeedError, build_site
 
     root, cfg = _feed_config()

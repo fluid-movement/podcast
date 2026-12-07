@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import textwrap
@@ -13,6 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
 from pathlib import Path
+from urllib.parse import quote
 
 from .project import FormatError, collision_error, Lesson, _slug, find_lessons, lesson_status, parse_script
 
@@ -21,6 +23,8 @@ STATE_FILE = ".published.json"   # pubDate per episode; lives in site/ but is ne
 FEED_FILE = "feed.xml"
 COVER_SIZE = 1500                # Apple's minimum is 1400
 ITUNES = "http://www.itunes.com/dtds/podcast-1.0.dtd"
+ATOM = "http://www.w3.org/2005/Atom"
+_XML_BAD = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff\ud800-\udfff]")
 README_HINT = "see 'Publish to your phone' in README.md"
 
 DEFAULTS = {
@@ -38,6 +42,21 @@ class FeedError(Exception):
     pass
 
 
+def _episode_number(lesson: Lesson) -> int | None:
+    n = lesson.meta.get("episode")
+    return n if isinstance(n, int) and not isinstance(n, bool) and n >= 1 else None
+
+
+def _clean(text: str) -> str:
+    """Drop characters XML 1.0 does not allow."""
+    return _XML_BAD.sub("", text)
+
+
+def url_path(rel: str) -> str:
+    """Percent-encode each segment of a site-relative path."""
+    return "/".join(quote(seg, safe="") for seg in rel.split("/"))
+
+
 @dataclass
 class Episode:
     lesson: Lesson
@@ -49,11 +68,11 @@ class Episode:
     size: int
     seconds: float
     rel_url: str         # path below base_url, changes with the audio
+    state: str = "done"  # lesson state: done, script-outdated, audio-outdated
 
     @property
     def number(self) -> int | None:
-        n = self.lesson.meta.get("episode")
-        return n if isinstance(n, int) and not isinstance(n, bool) else None
+        return _episode_number(self.lesson)
 
 
 def check_publish(config: dict, root: Path | None = None) -> list[str]:
@@ -143,7 +162,10 @@ def probe_duration(path: Path) -> float:
     try:
         res = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
                               "-of", "default=nw=1:nk=1", str(path)], capture_output=True, text=True, check=True)
-        return float(res.stdout.strip())
+        seconds = float(res.stdout.strip())
+        if not seconds > 0 or seconds == float("inf"):
+            raise ValueError(f"bad duration {res.stdout.strip()!r}")
+        return seconds
     except (OSError, subprocess.CalledProcessError, ValueError) as e:
         raise FeedError(f"cannot read the duration of {path.name} with ffprobe: {e}") from e
 
@@ -169,13 +191,13 @@ def _description(lesson: Lesson) -> str:
 
 
 def episode_title(lesson: Lesson) -> str:
-    n = lesson.meta.get("episode")
-    prefix = f"{lesson.series} {n}" if isinstance(n, int) and not isinstance(n, bool) else lesson.series
+    n = _episode_number(lesson)
+    prefix = f"{lesson.series} {n}" if n is not None else lesson.series
     return f"{prefix}: {lesson.title}"
 
 
 def collect_episodes(root: Path) -> list[Episode]:
-    """One episode per lesson whose MP3 exists and is up to date."""
+    """One episode per lesson whose MP3 exists, whatever its state (it stays until the lesson is deleted)."""
     lessons_dir = root / "lessons"
     if not lessons_dir.is_dir():
         return []
@@ -185,15 +207,20 @@ def collect_episodes(root: Path) -> list[Episode]:
         raise FormatError(clash)
     episodes = []
     for lesson in loaded:
-        if lesson_status(lesson)["state"] != "done":
-            continue
         audio = lesson.out_path
+        if not audio.is_file():
+            continue
+        state = lesson_status(lesson)["state"]
+        try:
+            seconds = probe_duration(audio)
+        except FeedError as e:
+            raise FeedError(f"lesson {lesson.notes.name}: {e}") from e
         digest = _file_digest(audio)
         series = _slug(lesson.series)
         episodes.append(Episode(
             lesson=lesson, guid=f"{series}/{lesson.slug}", title=episode_title(lesson),
             description=_description(lesson), audio=audio, digest=digest, size=audio.stat().st_size,
-            seconds=probe_duration(audio), rel_url=f"episodes/{series}/{lesson.slug}-{digest}.mp3"))
+            seconds=seconds, rel_url=f"episodes/{series}/{_slug(lesson.slug)}-{digest}.mp3", state=state))
     return episodes
 
 
@@ -259,6 +286,7 @@ def _load_state(site: Path) -> dict:
 def _build_xml(config: dict, episodes: list[Episode], dates: dict[str, datetime], cover_url: str,
                base: str) -> bytes:
     ET.register_namespace("itunes", ITUNES)
+    ET.register_namespace("atom", ATOM)
     pub = _pub(config)
     title = pub.get("title") or DEFAULTS["title"]
     description = pub.get("description") or DEFAULTS["description"]
@@ -270,6 +298,8 @@ def _build_xml(config: dict, episodes: list[Episode], dates: dict[str, datetime]
     rss = ET.Element("rss", {"version": "2.0"})
     ch = ET.SubElement(rss, "channel")
     ET.SubElement(ch, "title").text = title
+    ET.SubElement(ch, f"{{{ATOM}}}link", {"href": f"{base}/{FEED_FILE}", "rel": "self",
+                                          "type": "application/rss+xml"})
     ET.SubElement(ch, "link").text = base + "/"
     ET.SubElement(ch, "description").text = description
     ET.SubElement(ch, "language").text = language_code(config.get("language"))
@@ -289,13 +319,18 @@ def _build_xml(config: dict, episodes: list[Episode], dates: dict[str, datetime]
         ET.SubElement(item, "description").text = ep.description
         ET.SubElement(item, "guid", {"isPermaLink": "false"}).text = ep.guid
         ET.SubElement(item, "pubDate").text = format_datetime(dates[ep.guid])
-        ET.SubElement(item, "enclosure", {"url": f"{base}/{ep.rel_url}", "length": str(ep.size),
+        ET.SubElement(item, "enclosure", {"url": f"{base}/{url_path(ep.rel_url)}", "length": str(ep.size),
                                           "type": "audio/mpeg"})
         ET.SubElement(item, it("duration")).text = _duration(ep.seconds)
         ET.SubElement(item, it("explicit")).text = "false"
         ET.SubElement(item, it("episodeType")).text = "full"
         if ep.number is not None:
             ET.SubElement(item, it("episode")).text = str(ep.number)
+    for el in rss.iter():
+        if el.text:
+            el.text = _clean(el.text)
+        for k, v in list(el.attrib.items()):
+            el.attrib[k] = _clean(v)
     ET.indent(rss)
     return ET.tostring(rss, encoding="utf-8", xml_declaration=True) + b"\n"
 
@@ -355,7 +390,9 @@ def build_site(root: Path, config: dict, now: datetime | None = None) -> dict:
     (site / FEED_FILE).write_bytes(_build_xml(config, episodes, dates, f"{base}/{cover}", base))
     (site / STATE_FILE).write_text(json.dumps(state, indent=2, sort_keys=True) + "\n")
     return {"site": str(site), "feed": str(site / FEED_FILE), "feed_url": f"{base}/{FEED_FILE}",
-            "cover": cover, "episodes": len(episodes), "new_episodes": fresh}
+            "cover": cover, "episodes": len(episodes), "new_episodes": fresh,
+            "items": [{"guid": e.guid, "title": e.title, "state": e.state}
+                      for e in sorted(episodes, key=lambda e: e.guid)]}
 
 
 def _dest(remote: str, name: str) -> str:
