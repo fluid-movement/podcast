@@ -1,5 +1,5 @@
-- [ ] scripts/migrate_once.py dry run writes nothing and prints every verdict (ids, script frontmatter, MP3 copies, chunk mappings)
-- [ ] Apply on a fixture of the old layout gives the expected verdicts: matched scripts get {id, inputs, body_sha}, matched MP3s are copied to episodes/<id>.<plan12>.mp3, unmatched lessons show audio-outdated, all chunks are copied to new keys (test)
-- [ ] A second apply changes nothing; an apply interrupted after writing ids then rerun reaches the same final state (test; mutation: compute verdicts after writing ids)
-- [ ] Nothing is moved or deleted: build/ and old MP3s remain byte-identical (test)
-- [ ] After migration of the fixture, podcast status shows the matched lessons done with 0 chunks to synthesize; instructions for the user's real run (dry run first) are in the handback
+- [x] scripts/migrate_once.py dry run writes nothing and prints every verdict (ids, script frontmatter, MP3 copies, chunk mappings)
+- [x] Apply on a fixture of the old layout gives the expected verdicts: matched scripts get {id, inputs, body_sha}, matched MP3s are copied to episodes/<id>.<plan12>.mp3, unmatched lessons show audio-outdated, all chunks are copied to new keys (test)
+- [x] A second apply changes nothing; an apply interrupted after writing ids then rerun reaches the same final state (test; mutation: compute verdicts after writing ids)
+- [x] Nothing is moved or deleted: build/ and old MP3s remain byte-identical (test)
+- [x] After migration of the fixture, podcast status shows the matched lessons done with 0 chunks to synthesize; instructions for the user's real run (dry run first) are in the handback
