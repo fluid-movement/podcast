@@ -29,6 +29,8 @@ ITUNES = "{http://www.itunes.com/dtds/podcast-1.0.dtd}"
 PUBNS = "{" + feed_mod.PUB_NS + "}"
 T0 = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
 PREFIX = "https://pub-x.r2.dev/"
+PODCAST = "{" + feed_mod.PODCAST_NS + "}"
+CHAPS: dict[bytes, list[tuple[float, str]]] = {}   # audio bytes -> the chapters its fake MP3 "embeds"
 needs_rclone = pytest.mark.skipif(not shutil.which("rclone"), reason="rclone not installed")
 
 
@@ -78,6 +80,8 @@ def project(tmp_path, monkeypatch):
     _edit_env(tmp_path, **ENV)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(feed_mod, "probe_duration", lambda p: 754.4)
+    CHAPS.clear()
+    monkeypatch.setattr(feed_mod, "read_chapters", lambda p: CHAPS.get(p.read_bytes(), []))
     return tmp_path
 
 
@@ -896,3 +900,98 @@ def test_bad_env_values_are_named_but_never_printed(project):
     assert "acct123" not in text and "pub-x" not in text and "kid-secret-1" not in text
     _edit_env(project, **dict.fromkeys(ENV))
     assert check_lesson(Lesson.load(lesson.notes)) == []  # nothing set: publish is simply not set up
+
+
+# ---------- podcast:chapters ----------
+
+ABOUT = [(0.0, "Finding documents"), (95.5, "Scoring"), (200.0, "Wrap-up")]
+
+
+def _chapters_key(item: ET.Element) -> str:
+    return unquote(item.find(PODCAST + "chapters").get("url").removeprefix(PREFIX))
+
+
+@needs_rclone
+def test_chapters_json_tag_and_namespace(project, monkeypatch):
+    dest = _local_remote(project)
+    CHAPS[b"audio-one"] = ABOUT
+    _lesson(project, "01-find", "A", 1, b"audio-one")
+    _lesson(project, "02-score", "B", 2, b"no chapters here")
+    inject = Inject(monkeypatch)
+    _publish(project)
+    items = _items(dest)
+    one, two = items["elasticsearch-01-find"], items["elasticsearch-02-score"]
+    tag = one.find(PODCAST + "chapters")
+    assert tag.get("type") == "application/json+chapters"
+    key = _chapters_key(one)
+    assert key == _enclosure_key(one).removesuffix(".mp3") + ".chapters.json"
+    doc = json.loads((dest / key).read_text())
+    assert doc == {"version": "1.2.0", "chapters": [{"startTime": 0, "title": "Finding documents"},
+                                                    {"startTime": 95.5, "title": "Scoring"},
+                                                    {"startTime": 200, "title": "Wrap-up"}]}
+    assert two.find(PODCAST + "chapters") is None
+    assert not [f for f in _files(dest) if f.endswith(".chapters.json") and f != key]
+    # the channel declares the namespace, also with no chapters at all
+    raw = (dest / "feed.xml").read_text()
+    assert f'xmlns:podcast="{feed_mod.PODCAST_NS}"' in raw
+    assert b'xmlns:podcast="https://podcastindex.org/namespace/1.0"' in feed_mod.build_xml({}, "https://x", [], "c.png", {})
+    # uploaded with the chapters content type
+    put = [c for c in inject.calls if c[1] == "copyto" and c[3].endswith(".chapters.json")]
+    assert len(put) == 1 and "Content-Type: application/json+chapters" in put[0]
+
+
+def test_chapters_json_is_ascending_and_valid():
+    doc = json.loads(feed_mod.chapters_json([(0.0, "A"), (12.25, "B")]))
+    assert doc["version"] == "1.2.0"
+    starts = [c["startTime"] for c in doc["chapters"]]
+    assert starts == sorted(starts) == [0, 12.25]
+
+
+def test_read_chapters_sorts_ascending_and_names_untitled(monkeypatch):
+    out = json.dumps({"chapters": [{"start_time": "20.5", "tags": {"title": "B"}}, {"start_time": "0.000000"}]})
+    monkeypatch.setattr(feed_mod.subprocess, "run",
+                        lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout=out, stderr=""))
+    assert feed_mod.read_chapters(Path("x.mp3")) == [(0.0, "Chapter 1"), (20.5, "B")]
+
+
+@needs_rclone
+def test_chapters_follow_the_mp3_lifecycle(project, monkeypatch):
+    dest = _local_remote(project)
+    CHAPS[b"first"] = ABOUT
+    lesson = _lesson(project, "01-find", "A", 1, b"first")
+    _publish(project)
+    old = _chapters_key(_items(dest)["elasticsearch-01-find"])
+    inject = Inject(monkeypatch)
+    out = _publish(project, now=T0 + timedelta(minutes=1))     # unchanged: nothing uploaded, nothing pruned
+    assert out["pruned"] == [] and not [c for c in inject.calls if c[1] == "copyto" and "episodes/" in c[3]]
+    assert _chapters_key(_items(dest)["elasticsearch-01-find"]) == old
+
+    CHAPS[b"second render"] = ABOUT[:2]
+    put_audio(lesson, b"second render")
+    _publish(project, now=T0 + timedelta(days=3))
+    new = _chapters_key(_items(dest)["elasticsearch-01-find"])
+    assert new != old and old in _files(dest) and old in _retired(dest)   # referenced by apps' old feed: grace
+    _publish(project, now=T0 + timedelta(days=10))
+    assert old not in _files(dest) and new in _files(dest)
+
+    drop_audio(lesson)
+    (lesson.notes).unlink()
+    (lesson.script_path).unlink()
+    _lesson(project, "02-score", "B", 2, b"b")
+    _publish(project, now=T0 + timedelta(days=11), remove=True)
+    assert new in _files(dest) and new in _retired(dest)                   # retired, kept for the grace period
+    _publish(project, now=T0 + timedelta(days=19))
+    assert new not in _files(dest)
+
+
+@needs_rclone
+def test_live_item_without_mp3_keeps_its_chapters_tag_and_object(project):
+    dest = _local_remote(project)
+    CHAPS[b"first"] = ABOUT
+    lesson = _lesson(project, "01-find", "A", 1, b"first")
+    _publish(project)
+    key = _chapters_key(_items(dest)["elasticsearch-01-find"])
+    drop_audio(lesson)                                  # lesson stays, MP3 gone: the live item is carried over
+    _publish(project, now=T0 + timedelta(days=30))
+    assert _chapters_key(_items(dest)["elasticsearch-01-find"]) == key
+    assert key in _files(dest) and key not in _retired(dest)

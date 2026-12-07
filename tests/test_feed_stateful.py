@@ -78,6 +78,19 @@ def test_probe_duration_on_a_real_mp3(tmp_path):
         feed_mod.probe_duration(mp3)
 
 
+def test_read_chapters_on_a_real_mp3_with_id3_chapters(tmp_path):
+    meta = tmp_path / "meta.txt"
+    meta.write_text(";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=400\ntitle=One\n"
+                    "[CHAPTER]\nTIMEBASE=1/1000\nSTART=400\nEND=1000\ntitle=Two\n")
+    mp3 = tmp_path / "c.mp3"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=duration=1", "-i", str(meta),
+                    "-map_metadata", "1", "-map_chapters", "1", "-id3v2_version", "3", str(mp3)], check=True)
+    assert feed_mod.read_chapters(mp3) == [(0.0, "One"), (0.4, "Two")]
+    plain = tmp_path / "p.mp3"
+    plain.write_bytes(fake_mp3(0))
+    assert feed_mod.read_chapters(plain) == []
+
+
 class PublishMachine(RuleBasedStateMachine):
     def __init__(self):
         super().__init__()

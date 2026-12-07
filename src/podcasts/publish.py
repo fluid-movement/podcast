@@ -25,6 +25,7 @@ from .remote import QUICK, Remote, lock_key
 GRACE = timedelta(days=7)          # an object stays this long after the feed stopped referencing it
 FUTURE_LIMIT = timedelta(days=1)   # a live date further ahead than this is a clock accident: refuse
 NO_CACHE = "Cache-Control: no-cache"
+CHAPTERS_HEADER = f"Content-Type: {feedmod.CHAPTERS_TYPE}"
 
 
 def lock_path(spec: str) -> Path:
@@ -158,6 +159,12 @@ def publish(root: Path, config: dict, now: datetime | None = None, remove: bool 
         live_items = state.live.items if state.live else {}
         if changes["removed"] and not remove:
             raise FeedError(_removal_message(changes["removed"]))
+        for ep in state.episodes:  # chapters come from the MP3 itself, so they cannot drift from it
+            try:
+                chapters = feedmod.read_chapters(ep.audio)
+            except FeedError as e:
+                raise FeedError(f"lesson {ep.lesson.notes.name}: {e}") from e
+            ep.chapters = feedmod.chapters_json(chapters) if chapters else None
         newest = max((i.date for i in live_items.values()), default=None)
         if newest is not None and newest > now + FUTURE_LIMIT:
             raise FeedError(f"the newest episode in the live feed is dated {newest.isoformat()}, more than a day "
@@ -180,12 +187,15 @@ def publish(root: Path, config: dict, now: datetime | None = None, remove: bool 
                   if guid not in have and guid in ids]  # a live lesson without an MP3 keeps its live item
 
         # objects: what the new feed references, what it stops referencing, what stays for the grace period
-        feed_keys = {ep.key for ep in state.episodes} | {state.cover_key}
+        feed_keys = {ep.key for ep in state.episodes} | {ep.chapters_key for ep in state.episodes
+                                                         if ep.chapters_key} | {state.cover_key}
         for _, element in items:
             enc = element.find("enclosure")
-            key = feedmod.key_of_url(enc.get("url") if enc is not None else None, state.base)
-            if key:
-                feed_keys.add(key)
+            chap = element.find(f"{{{feedmod.PODCAST_NS}}}chapters")
+            for node, attr in ((enc, "url"), (chap, "url")):
+                key = feedmod.key_of_url(node.get(attr) if node is not None else None, state.base)
+                if key:
+                    feed_keys.add(key)
         old_keys = state.live.keys() if state.live else set()
         retired = {k: at for k, at in (state.live.retired if state.live else {}).items()
                    if k not in feed_keys and now - at < GRACE}
@@ -197,7 +207,14 @@ def publish(root: Path, config: dict, now: datetime | None = None, remove: bool 
         # leaves a feed behind instead of audio without one ("feed lost")
         uploads = [(ep.key, ep.audio, ep.size) for ep in state.episodes]
         cover = (state.cover_key, state.cover_path, state.cover_path.stat().st_size)
-        missing = [(k, src) for k, src, size in uploads + [cover] if state.listing.get(k) != size]
+        chapter_files = []
+        for ep in state.episodes:
+            if ep.chapters:
+                src = scratch / "chapters" / Path(ep.chapters_key).name
+                src.parent.mkdir(exist_ok=True)
+                src.write_bytes(ep.chapters)
+                chapter_files.append((ep.chapters_key, src, len(ep.chapters)))
+        missing = [(k, src) for k, src, size in uploads + chapter_files + [cover] if state.listing.get(k) != size]
         if state.live is None and missing:
             if state.listing.get(cover[0]) != cover[2]:
                 remote.put(state.cover_path, state.cover_key)  # the empty feed already names the cover
@@ -206,8 +223,9 @@ def publish(root: Path, config: dict, now: datetime | None = None, remove: bool 
             empty.parent.mkdir()
             empty.write_bytes(feedmod.build_xml(config, state.base, [], state.cover_key, {}))
             remote.put(empty, FEED_FILE, (NO_CACHE,), always=True)
+        chapter_keys = {k for k, _, _ in chapter_files}
         for key, src in missing:
-            remote.put(src, key)
+            remote.put(src, key, (CHAPTERS_HEADER,) if key in chapter_keys else ())
 
         # (5) the feed
         out = scratch / "feed" / FEED_FILE

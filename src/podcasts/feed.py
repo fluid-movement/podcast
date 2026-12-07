@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import subprocess
 import textwrap
@@ -20,6 +21,9 @@ FEED_FILE = "feed.xml"
 COVER_SIZE = 1500                # Apple's minimum is 1400
 ITUNES = "http://www.itunes.com/dtds/podcast-1.0.dtd"
 ATOM = "http://www.w3.org/2005/Atom"
+PODCAST_NS = "https://podcastindex.org/namespace/1.0"
+CHAPTERS_TYPE = "application/json+chapters"
+CHAPTERS_VERSION = "1.2.0"
 PUB_NS = "https://podcasts.invalid/ns/publish/1"   # our own namespace: <pub:retired key= at=/>
 _XML_BAD = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f￾￿\ud800-\udfff]")
 LANGUAGE_CODES = {"english": "en", "german": "de", "french": "fr", "spanish": "es", "italian": "it",
@@ -56,6 +60,32 @@ def probe_duration(path: Path) -> float:
         return seconds
     except (OSError, subprocess.CalledProcessError, ValueError) as e:
         raise FeedError(f"cannot read the duration of {path.name} with ffprobe: {e}") from e
+
+
+def read_chapters(path: Path) -> list[tuple[float, str]]:
+    """The MP3's embedded chapters (start seconds, title), ascending; empty when it has none."""
+    try:
+        res = subprocess.run(["ffprobe", "-v", "error", "-show_chapters", "-of", "json", str(path)],
+                             capture_output=True, text=True, check=True)
+        found = json.loads(res.stdout or "{}").get("chapters") or []
+        chapters = [(round(float(c["start_time"]), 3), str((c.get("tags") or {}).get("title") or "").strip())
+                    for c in found]
+    except (OSError, subprocess.CalledProcessError, ValueError, KeyError, TypeError, AttributeError) as e:
+        raise FeedError(f"cannot read the chapters of {path.name} with ffprobe: {e}") from e
+    chapters.sort(key=lambda c: c[0])
+    return [(start, title or f"Chapter {i}") for i, (start, title) in enumerate(chapters, 1)]
+
+
+def chapters_json(chapters: list[tuple[float, str]]) -> bytes:
+    """podcast:chapters JSON (JSON Chapters 1.2.0), deterministic so its size is stable between publishes."""
+    body = {"version": CHAPTERS_VERSION,
+            "chapters": [{"startTime": int(s) if s == int(s) else s, "title": clean(t)} for s, t in chapters]}
+    return json.dumps(body, ensure_ascii=False, indent=1).encode() + b"\n"
+
+
+def chapters_key(audio_key: str) -> str:
+    """The chapters object named after its MP3: episodes/<id>-<sha10>.chapters.json."""
+    return audio_key.removesuffix(".mp3") + ".chapters.json"
 
 
 def file_digest(path: Path) -> str:
@@ -101,6 +131,11 @@ class Episode:
     key: str             # bucket object name: episodes/<id>-<sha10>.mp3
     seconds: float = 0.0
     state: str = "done"  # lesson state: done, audio-outdated, ...
+    chapters: bytes | None = None   # chapters JSON derived from the MP3 (publish fills it); None: no chapters
+
+    @property
+    def chapters_key(self) -> str | None:
+        return chapters_key(self.key) if self.chapters else None
 
     @property
     def number(self) -> int | None:
@@ -221,6 +256,7 @@ def _register() -> None:
     ET.register_namespace("itunes", ITUNES)
     ET.register_namespace("atom", ATOM)
     ET.register_namespace("pub", PUB_NS)
+    ET.register_namespace("podcast", PODCAST_NS)
 
 
 def item_element(ep: Episode, date: datetime, base: str, duration: str) -> ET.Element:
@@ -236,6 +272,9 @@ def item_element(ep: Episode, date: datetime, base: str, duration: str) -> ET.El
     ET.SubElement(item, _it("episodeType")).text = "full"
     if ep.number is not None:
         ET.SubElement(item, _it("episode")).text = str(ep.number)
+    if ep.chapters_key:
+        ET.SubElement(item, f"{{{PODCAST_NS}}}chapters", {"url": f"{base}/{url_path(ep.chapters_key)}",
+                                                          "type": CHAPTERS_TYPE})
     return item
 
 
@@ -273,7 +312,10 @@ def build_xml(config: dict, base: str, items: list[tuple[datetime, ET.Element]],
         for k, v in list(el.attrib.items()):
             el.attrib[k] = clean(v)
     ET.indent(rss)
-    return ET.tostring(rss, encoding="utf-8", xml_declaration=True) + b"\n"
+    out = ET.tostring(rss, encoding="utf-8", xml_declaration=True) + b"\n"
+    if b"xmlns:podcast=" not in out:  # the channel always declares the namespace, chapters or not
+        out = out.replace(b"<rss ", f'<rss xmlns:podcast="{PODCAST_NS}" '.encode(), 1)
+    return out
 
 
 # ---------- reading the live feed.xml ----------
@@ -284,6 +326,7 @@ class LiveItem:
     date: datetime
     element: ET.Element
     key: str | None      # the bucket object of its enclosure
+    chapters_key: str | None = None   # the bucket object of its podcast:chapters JSON
 
     def text(self, tag: str) -> str | None:
         return self.element.findtext(tag)
@@ -297,8 +340,9 @@ class LiveFeed:
     channel: ET.Element | None = None
 
     def keys(self) -> set[str]:
-        """Objects the live feed references: enclosures and the cover."""
+        """Objects the live feed references: enclosures, chapters and the cover."""
         out = {i.key for i in self.items.values() if i.key}
+        out |= {i.chapters_key for i in self.items.values() if i.chapters_key}
         if self.cover_key:
             out.add(self.cover_key)
         return out
@@ -329,7 +373,9 @@ def parse_live(text: str, where: str, base: str) -> LiveFeed:
         if guid in live.items:
             raise bad(f"guid {guid!r} appears twice")
         enc = item.find("enclosure")
-        live.items[guid] = LiveItem(guid, when, item, key_of_url(enc.get("url") if enc is not None else None, base))
+        chap = item.find(f"{{{PODCAST_NS}}}chapters")
+        live.items[guid] = LiveItem(guid, when, item, key_of_url(enc.get("url") if enc is not None else None, base),
+                                    key_of_url(chap.get("url") if chap is not None else None, base))
     for el in channel.findall(f"{{{PUB_NS}}}retired"):
         try:
             at = datetime.fromisoformat(el.get("at") or "")
