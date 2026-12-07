@@ -37,6 +37,18 @@ SOAK = os.environ.get("PODCAST_SOAK") == "1"
 EXAMPLES = int(os.environ.get("PODCAST_SOAK_EXAMPLES", "200")) if SOAK else 12
 STEPS = int(os.environ.get("PODCAST_SOAK_STEPS", "40")) if SOAK else 12
 
+STEPS_FAILING = ["audio", "feed", "manifest", "delete"]
+
+
+def rclone_step(cmd: list[str]) -> str:
+    """Which publish step an rclone command is: audio, feed, manifest, delete (or fetch)."""
+    if cmd[1] == "copy":
+        return "audio"
+    if cmd[1] == "delete":
+        return "delete"
+    return "feed" if cmd[2].endswith("site/feed.xml") else "manifest" if cmd[2].endswith(".new") else "fetch"
+
+
 _BASE: list[bytes] = []
 
 
@@ -255,41 +267,63 @@ class PublishMachine(RuleBasedStateMachine):
         assert res.exit_code == 0, res.output
         out = json.loads(res.stdout)
         assert out["published"] is True
-        self.remote_guids = set(self._current())
-        self.cache = self._current()
-        self.published_once = True
+        self._published()
 
-    @rule(step=st.sampled_from(["copy", "copyto-feed", "copyto-manifest"]))
+    @rule(step=st.sampled_from(STEPS_FAILING))
     def publish_fails_then_retry(self, step):
         """The user's usual reaction to a failed publish: run it again (the invariants run in between)."""
-        self.publish_fails_after(step)
+        self.publish_fails_at(step)
         self.remote_feed_is_valid_and_resolves()
         self.publish()
 
-    @rule(step=st.sampled_from(["copy", "copyto-feed", "copyto-manifest"]))
-    def publish_fails_after(self, step):
+    @rule(series=st.sampled_from(["Elasticsearch", "Kafka"]))
+    def new_episode_publish_dies_after_feed_then_retry(self, series):
+        """A published feed gains an episode, feed.xml goes out, the manifest upload fails: the retry keeps its date."""
+        self.publish()
+        self.add_rendered_lesson(series)
+        self.publish_fails_then_retry("manifest")
+
+    @rule(step=st.sampled_from(STEPS_FAILING), series=st.sampled_from(["Elasticsearch", "Kafka"]))
+    def new_episode_publish_fails_then_retry(self, step, series):
+        """A published feed gains an episode and the publish dies part-way: the retry must keep what went live."""
+        self.publish()
+        self.add_rendered_lesson(series)
+        self.publish_fails_then_retry(step)
+
+    @rule(step=st.sampled_from(STEPS_FAILING))
+    def publish_fails_at(self, step):
+        """The named rclone step does not run at all and reports failure; the earlier steps did run."""
+        injected = []
         real = subprocess.run
 
         def wrapped(cmd, **kw):
-            res = real(cmd, **kw)
-            if cmd[:1] == ["rclone"]:
-                name = cmd[1] if cmd[1] != "copyto" else ("copyto-feed" if cmd[2].endswith("site/feed.xml") else
-                                                          "copyto-manifest" if cmd[2].endswith(".new") else "fetch")
-                if name == step:
-                    return subprocess.CompletedProcess(cmd, 1, "", "injected failure")
-            return res
+            if cmd[:1] == ["rclone"] and rclone_step(cmd) == step:
+                injected.append(step)
+                return subprocess.CompletedProcess(cmd, 1, "", "injected failure")
+            return real(cmd, **kw)
 
         feed_mod.subprocess.run = wrapped
         try:
             res = self._run("publish", "--json")
         finally:
             feed_mod.subprocess.run = real
+        if not injected:  # e.g. nothing to prune: the step never came up and the publish succeeded
+            assert res.exit_code == 0, res.output
+            self._published()
+            return
         assert res.exit_code == 1 and "injected failure" in json.loads(res.stdout)["error"], res.output
-        if step != "copy":  # the feed went out before the failure
+        if step in ("manifest", "delete"):  # feed.xml (and for delete the manifest and its cache) went out
             self.remote_guids = set(self._current())
             self.published_once = True
-        files = self._remote_files()
-        self.leaked |= files - self._remote_manifest_files() - SPECIAL - self.foreign
+        if step == "delete":
+            self.cache = self._current()
+        # files the failed publish uploaded or could not prune are allowed to stay unlisted until a manifest lists them
+        self.leaked |= self._remote_files() - self._remote_manifest_files() - SPECIAL - self.foreign
+
+    def _published(self):
+        self.remote_guids = set(self._current())
+        self.cache = self._current()
+        self.published_once = True
 
     # ---- invariants ----------------------------------------------------------------------------------
     @invariant()
@@ -327,6 +361,8 @@ class PublishMachine(RuleBasedStateMachine):
             return
         listed = self._remote_manifest_files()
         assert listed | SPECIAL <= files
+        # a leak is excused only while the file is unlisted and still there; once a manifest lists it, it is accounted for
+        self.leaked = (self.leaked & files) - listed
         extra = files - listed - SPECIAL - self.foreign
         assert extra <= self.leaked, f"unexpected remote files {extra - self.leaked}"
 

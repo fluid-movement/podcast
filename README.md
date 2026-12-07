@@ -137,3 +137,10 @@ Any setting in `podcast.yaml` (voice, tts, check, audio, script) can be overridd
 | `skills/podcast-lesson/` | Claude Code skill |
 | `tui/` | Go terminal UI |
 | `scripts/` | model comparison: renders a sample with every candidate model into `out/` |
+
+## Tests
+
+`uv run pytest` runs everything in about a minute, including a model-based test of render, feed and publish
+(`tests/test_feed_stateful.py`: random action sequences against a fake project and a local rclone folder).
+For a long soak of that test: `PODCAST_SOAK=1 uv run pytest tests/test_feed_stateful.py`
+(tune with `PODCAST_SOAK_EXAMPLES`, default 200, and `PODCAST_SOAK_STEPS`, default 40).

@@ -810,11 +810,10 @@ def test_retry_after_failure_past_the_feed_keeps_dates_of_episodes_already_live(
     _lesson(project, "02-score", "B", 2, b"b")
     real = subprocess.run
 
-    def fail_manifest(cmd, **kw):
-        res = real(cmd, **kw)
+    def fail_manifest(cmd, **kw):  # the manifest upload does not run at all
         if cmd[:2] == ["rclone", "copyto"] and cmd[2].endswith(".new"):
             return subprocess.CompletedProcess(cmd, 1, "", "injected failure")
-        return res
+        return real(cmd, **kw)
 
     monkeypatch.setattr(feed_mod.subprocess, "run", fail_manifest)
     with pytest.raises(feed_mod.FeedError, match="injected failure"):
@@ -824,6 +823,7 @@ def test_retry_after_failure_past_the_feed_keeps_dates_of_episodes_already_live(
     def dates():
         return {i.findtext("guid"): i.findtext("pubDate") for i in ET.parse(dest / "feed.xml").getroot().iter("item")}
 
+    assert not (dest / ".published.json").read_text().count("02-score")  # the manifest never went out
     live = dates()
     _publish(project, now=T0 + timedelta(days=2))
     assert dates() == live and len(live) == 2
