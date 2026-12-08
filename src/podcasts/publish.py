@@ -17,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from . import feed as feedmod
+from . import page
 from .feed import FEED_FILE, ITUNES, Episode, LiveFeed
 from .project import Lesson, check_lesson
 from .pubsettings import FeedError, Target, check_publish, resolve_target
@@ -121,6 +122,8 @@ def diff(state: State, config: dict) -> dict:
                           ("author", f"{{{ITUNES}}}author"), ("language", "language")):
             if ch.findtext(tag) != feedmod.channel_fields(config)[name]:
                 channel.append(name)
+        if page.INDEX_FILE not in state.listing:  # an existing page is not diffed: it is rewritten each publish
+            channel.append(page.INDEX_FILE)
     return {"published": state.live is not None, "new": new, "changed": changed, "removed": removed,
             "feed": channel}
 
@@ -232,9 +235,13 @@ def publish(root: Path, config: dict, now: datetime | None = None, remove: bool 
         out.parent.mkdir()
         out.write_bytes(xml)
         remote.put(out, FEED_FILE, (NO_CACHE,), always=True)
+        index = scratch / "page" / page.INDEX_FILE  # the landing page, rendered from the feed just written
+        index.parent.mkdir()
+        index.write_bytes(page.render(xml))
+        remote.put(index, page.INDEX_FILE, (NO_CACHE, "Content-Type: text/html; charset=utf-8"), always=True)
 
         # (6) delete what neither the feed nor a young retired entry references
-        keep = feed_keys | set(retired) | {FEED_FILE}
+        keep = feed_keys | set(retired) | {FEED_FILE, page.INDEX_FILE}
         doomed = sorted(k for k in state.listing if k not in keep)
         for key in doomed:
             remote.delete(key)

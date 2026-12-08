@@ -26,6 +26,7 @@ from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition, 
 from typer.testing import CliRunner
 
 from podcasts import feed as feed_mod
+from podcasts import page
 from podcasts import publish as publish_mod
 from podcasts.cli import app
 from audio_helpers import put_audio
@@ -44,7 +45,7 @@ STEPS = int(os.environ.get("PODCAST_SOAK_STEPS", "40")) if SOAK else 14
 
 # (rclone operation, substring of its target, which matching call): each is one publish step
 FAILURES = [("lsjson", "", 0), ("cat", "", 0), ("copyto", "episodes/", 0), ("copyto", "cover-", 0),
-            ("copyto", "feed.xml", 0), ("copyto", "feed.xml", 1), ("deletefile", "", 0)]
+            ("copyto", "feed.xml", 0), ("copyto", "feed.xml", 1), ("copyto", "index.html", 0), ("deletefile", "", 0)]
 
 _BASE: list[bytes] = []
 
@@ -272,7 +273,10 @@ class PublishMachine(RuleBasedStateMachine):
         refs = self._refs(root)
         retired = {e.get("key") for e in root.iter(PUBNS + "retired")}
         # leftovers are repaired: only the feed, what it references and young retired objects remain
-        assert self._files() == refs | retired | {"feed.xml"}, self._files() ^ (refs | retired | {"feed.xml"})
+        want = refs | retired | {"feed.xml", "index.html"}
+        assert self._files() == want, self._files() ^ want
+        # the landing page is rendered from the feed that is live
+        assert (self.bucket / "index.html").read_bytes() == page.render((self.bucket / "feed.xml").read_bytes())
         assert retired.isdisjoint(refs)
 
     @rule(series=st.sampled_from(["Elasticsearch", "Kafka"]))

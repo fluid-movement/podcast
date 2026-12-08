@@ -18,6 +18,7 @@ import yaml
 from typer.testing import CliRunner
 
 from podcasts import feed as feed_mod
+from podcasts import page
 from podcasts import publish as publish_mod
 from podcasts import remote as remote_mod
 from podcasts.cli import app
@@ -198,7 +199,7 @@ def test_feed_contents(project):
     w, h = Image.open(dest / cover.removeprefix(PREFIX)).size
     assert w == h >= 1400
     # the live feed is the only state: nothing else in the bucket, no local copy or site/ folder
-    assert _files(dest) == {"feed.xml", cover.removeprefix(PREFIX), _enclosure_key(one),
+    assert _files(dest) == {"feed.xml", "index.html", cover.removeprefix(PREFIX), _enclosure_key(one),
                             _enclosure_key(items["elasticsearch-02-score"])}
     assert not (project / "site").exists() and not (project / ".published.json").exists()
 
@@ -215,7 +216,9 @@ def test_enclosures_upload_straight_from_episodes_and_feed_has_no_cache(project,
     assert Path(audio[0][2]).name.startswith(f"{lesson.id}.") and audio[0][2].endswith(".mp3")
     feed_put = [c for c in puts if c[3].endswith("/feed.xml")][-1]
     assert ["--header-upload", "Cache-Control: no-cache"] == feed_put[4:6]
-    assert feed_put == puts[-1]  # the feed goes last, after every object it references
+    assert feed_put == puts[-2]  # the feed goes after every object it references, the landing page after it
+    page_put = puts[-1]
+    assert page_put[3].endswith("/index.html") and "Cache-Control: no-cache" in page_put
 
 
 def test_outdated_lessons_stay_in_the_feed_with_their_current_mp3(project):
@@ -328,14 +331,15 @@ def test_protocol_order_on_first_publish_and_on_an_update(project, monkeypatch):
     _publish(project)
     kinds = [(c[1], Path(c[3]).name if c[1] == "copyto" else "") for c in inject.calls]
     # list, cover, an empty feed (nothing to lose on interruption), audio, the feed last; no cat, no delete
-    assert [k[0] for k in kinds] == ["lsjson", "copyto", "copyto", "copyto", "copyto"]
+    assert [k[0] for k in kinds] == ["lsjson", "copyto", "copyto", "copyto", "copyto", "copyto"]
     assert kinds[1][1].startswith("cover-") and kinds[2][1] == "feed.xml"
     assert kinds[3][1].startswith("elasticsearch-01-find-") and kinds[4][1] == "feed.xml"
+    assert kinds[5][1] == "index.html"
 
     put_audio(lesson, b"second")
     inject.calls.clear()
     _publish(project, now=T0 + timedelta(days=1))
-    assert [c[1] for c in inject.calls] == ["lsjson", "cat", "copyto", "copyto"]  # superseded audio is not deleted yet
+    assert [c[1] for c in inject.calls] == ["lsjson", "cat", "copyto", "copyto", "copyto"]  # superseded audio is not deleted yet
     assert _complete(dest) and len(_retired(dest)) == 1
 
 
@@ -803,7 +807,8 @@ def test_s3_bucket_from_env_file(project, fake, no_s3_env):
     assert res.exit_code == 0, res.output
     out = json.loads(res.stdout)
     assert out["remote"] == "podcasts3:lessons/feed" and out["feed_url"] == "https://pub-x.r2.dev/feed/feed.xml"
-    assert fake.calls[0][-1] == "podcasts3:lessons/feed" and fake.calls[-1][3] == "podcasts3:lessons/feed/feed.xml"
+    assert fake.calls[0][-1] == "podcasts3:lessons/feed" and fake.calls[-1][3] == "podcasts3:lessons/feed/index.html"
+    assert fake.calls[-2][3] == "podcasts3:lessons/feed/feed.xml"
     env = fake.envs[0]
     assert env["RCLONE_CONFIG_PODCASTS3_TYPE"] == "s3"
     assert env["RCLONE_CONFIG_PODCASTS3_PROVIDER"] == "Other"
@@ -1016,3 +1021,87 @@ def test_live_item_without_mp3_keeps_its_chapters_tag_and_object(project):
     _publish(project, now=T0 + timedelta(days=30))
     assert _chapters_key(_items(dest)["elasticsearch-01-find"]) == key
     assert key in _files(dest) and key not in _retired(dest)
+
+
+# ---------- landing page ----------
+
+@needs_rclone
+def test_landing_page_lists_the_feed_and_escapes_everything(project):
+    dest = _local_remote(project)
+    _lesson(project, "01-find", r'Find <b>\"x\"</b> & more', 1, b"audio-one",
+            "description: 'Say \"hi\" <script>alert(1)</script> & bye'\n")
+    _lesson(project, "02-score", "Scoring", 2, b"audio-two")
+    _publish(project)
+    html = (dest / "index.html").read_text()
+    assert html == page.render((dest / "feed.xml").read_bytes()).decode()  # rendered from the written feed
+    ch = _live(dest).find("channel")
+    assert '<meta name="robots" content="noindex">' in html and '<html lang="en">' in html
+    assert "<title>My &lt;Lessons&gt; &amp; more</title>" in html and "<h1>My &lt;Lessons&gt; &amp; more</h1>" in html
+    assert ch.findtext("description") in html or ch.findtext("description").replace("&", "&amp;") in html
+    assert f'<img src="{ch.find(ITUNES + "image").get("href")}"' in html
+    feed_url = PREFIX + "feed.xml"
+    bare = feed_url.removeprefix("https://")
+    assert f'<a href="{feed_url}">{feed_url}</a>' in html
+    assert f'href="pktc://subscribe/{bare}"' in html and f'href="podcast://{bare}"' in html
+    assert 'href="overcast://x-callback-url/add?url=https%3A%2F%2Fpub-x.r2.dev%2Ffeed.xml"' in html
+    # every text value is escaped, nothing active and nothing external
+    assert "<script" not in html and "<b>" not in html and "alert(1)</script>" not in html
+    assert "Find &lt;b&gt;&quot;x&quot;&lt;/b&gt; &amp; more" in html
+    assert "Say &quot;hi&quot; &lt;script&gt;alert(1)&lt;/script&gt; &amp; bye" in html
+    import re
+    for url in re.findall(r'(?:href|src)="([^"]+)"', html):
+        assert url.startswith((PREFIX, "pktc://", "podcast://", "overcast://")), url
+    # every item, newest first, each with its player on the enclosure
+    items = list(_live(dest).iter("item"))
+    order = [i.findtext("title") for i in items]
+    assert html.index(escape_title(order[0])) < html.index(escape_title(order[1]))
+    for item in items:
+        assert f'<audio controls preload="none" src="{item.find("enclosure").get("url")}"></audio>' in html
+        assert item.findtext(ITUNES + "duration") in html
+    assert "2026-01-01" in html
+
+
+def escape_title(text: str) -> str:
+    from html import escape
+    return escape(text)
+
+
+@needs_rclone
+def test_landing_page_follows_the_feed_language_and_keeps_a_live_item_without_mp3(project):
+    dest = _local_remote(project)
+    _lesson(project, "01-find", "A", 1, b"a")
+    b = _lesson(project, "02-score", "B", 2, b"b")
+    _publish(project)
+    drop_audio(b)  # still a lesson: its live item stays, so the page keeps it too
+    cfg = yaml.safe_load((project / "podcast.yaml").read_text())
+    cfg["language"] = "German"
+    publish_mod.publish(project, cfg, now=T0 + timedelta(days=1))
+    html = (dest / "index.html").read_text()
+    assert '<html lang="de">' in html and "Elasticsearch 2: B" in html and html.count("<audio ") == 2
+
+
+@needs_rclone
+def test_prune_keeps_the_page_and_a_prefix_moves_it(project):
+    dest = _local_remote(project)
+    _lesson(project, "01-find", "A", 1, b"a")
+    _edit_config(project, prefix="sub")
+    (dest / "sub").mkdir()
+    _publish(project)
+    assert (dest / "sub" / "index.html").is_file() and not (dest / "index.html").exists()
+    _publish(project, now=T0 + timedelta(days=30))  # a second publish prunes; the page stays
+    assert (dest / "sub" / "index.html").is_file()
+
+
+@needs_rclone
+def test_dry_run_reports_a_missing_page_but_does_not_diff_an_existing_one(project):
+    dest = _local_remote(project)
+    _lesson(project, "01-find", "A", 1, b"a")
+    _publish(project)
+    assert _dry(project)["feed"] == []
+    (dest / "index.html").write_text("edited by hand")  # exists: not diffed
+    assert _dry(project)["feed"] == []
+    (dest / "index.html").unlink()
+    out = json.loads(runner.invoke(app, ["publish", "--dry-run", "--json"]).stdout)
+    assert out["feed"] == ["index.html"] and not out["new"] and not out["changed"]
+    _publish(project, now=T0 + timedelta(days=1))
+    assert (dest / "index.html").is_file() and _dry(project)["feed"] == []

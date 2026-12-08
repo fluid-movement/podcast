@@ -52,6 +52,13 @@ podcast publish             # upload new audio and the cover, replace feed.xml, 
 podcast publish --remove    # also remove live episodes whose lesson is gone
 ```
 
+Publish also uploads a landing page, `index.html`, next to `feed.xml`: open the public URL in a browser
+to see the podcast with its feed URL, one-tap subscribe links (Pocket Casts, Apple Podcasts, Overcast)
+and every episode with a player. It is one self-contained file rendered from the feed, set to `noindex`,
+and replaced on every publish; for a store that serves an index document the bare URL shows it. With
+`publish.prefix` it sits at `<prefix>/index.html`. `podcast publish --dry-run` lists `index.html` under
+`feed` when it is missing.
+
 In the TUI press `p` to publish (it asks first when episodes would be removed and then passes `--remove`).
 Publish is explicit: rendering never uploads.
 
