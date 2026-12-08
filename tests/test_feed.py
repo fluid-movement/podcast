@@ -219,6 +219,7 @@ def test_enclosures_upload_straight_from_episodes_and_feed_has_no_cache(project,
     assert feed_put == puts[-2]  # the feed goes after every object it references, the landing page after it
     page_put = puts[-1]
     assert page_put[3].endswith("/index.html") and "Cache-Control: no-cache" in page_put
+    assert "Content-Type: text/html; charset=utf-8" in page_put
 
 
 def test_outdated_lessons_stay_in_the_feed_with_their_current_mp3(project):
@@ -1036,6 +1037,7 @@ def test_landing_page_lists_the_feed_and_escapes_everything(project):
     assert html == page.render((dest / "feed.xml").read_bytes()).decode()  # rendered from the written feed
     ch = _live(dest).find("channel")
     assert '<meta name="robots" content="noindex">' in html and '<html lang="en">' in html
+    assert '<p class="by">Me</p>' in html  # the author
     assert "<title>My &lt;Lessons&gt; &amp; more</title>" in html and "<h1>My &lt;Lessons&gt; &amp; more</h1>" in html
     assert ch.findtext("description") in html or ch.findtext("description").replace("&", "&amp;") in html
     assert f'<img src="{ch.find(ITUNES + "image").get("href")}"' in html
