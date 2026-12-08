@@ -1,0 +1,1 @@
+- 2026-12-08T09:49:37Z claude-code: Check pass: criteria 1-4 each covered by a test in tests/test_feed.py; mutations caught: hub link removed, never notify, always notify, warning dropped, hub.mode=subscribe, HTTPError unhandled. Full checks: 217 passed, 6 skipped in 49 s; go test/vet ok. Commit af8e2d6.

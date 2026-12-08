@@ -1,4 +1,4 @@
-- [ ] feed.xml channel has atom:link rel=hub href=https://pubsubhubbub.appspot.com/
-- [ ] A publish to S3 POSTs hub.mode=publish and hub.url=<feed URL> to the hub after feed.xml and index.html are uploaded
-- [ ] A failed hub notification does not fail the publish; the result (and --json 'hub' field) says it failed
-- [ ] A publish into a local folder (PODCAST_PUBLISH_DIR) never notifies the hub
+- [x] feed.xml channel has atom:link rel=hub href=https://pubsubhubbub.appspot.com/
+- [x] A publish to S3 POSTs hub.mode=publish and hub.url=<feed URL> to the hub after feed.xml and index.html are uploaded
+- [x] A failed hub notification does not fail the publish; the result (and --json 'hub' field) says it failed
+- [x] A publish into a local folder (PODCAST_PUBLISH_DIR) never notifies the hub
