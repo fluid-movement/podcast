@@ -374,7 +374,8 @@ def publish(as_json: Annotated[bool, typer.Option("--json")] = False,
     then delete bucket objects neither the feed nor a retired entry younger than 7 days references.
     Episodes whose lesson is gone are removed only with --remove.
 
-    --json prints episodes, new_episodes, updated_episodes, removed_episodes, pruned (object list) and feed_url.
+    --json prints episodes, new_episodes, updated_episodes, removed_episodes, pruned (object list), feed_url and
+    hub ("notified", "skipped" for a local folder, or "failed: <reason>"; a failure does not fail the publish).
 
     --dry-run (needs the bucket; offline is an error starting with "offline") compares the lessons with the live
     feed and prints {"published": bool, "new": [{"guid", "title"}], "changed": [{"guid", "title", "fields"}],
@@ -392,7 +393,9 @@ def publish(as_json: Annotated[bool, typer.Option("--json")] = False,
     _report(summary, as_json, [f"published {summary['episodes']} episodes to {summary['remote']}"
                                f" ({summary['new_episodes']} new, {summary['updated_episodes']} updated, "
                                f"{summary['removed_episodes']} removed, {len(summary['pruned'])} pruned)",
-                               f"subscribe to: {summary['feed_url']}"])
+                               f"subscribe to: {summary['feed_url']}"]
+            + ([f"warning: podcast apps were not notified ({summary['hub']}); they find the change at their "
+                "next regular check"] if summary["hub"].startswith("failed") else []))
 
 
 @app.command()

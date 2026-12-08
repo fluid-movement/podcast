@@ -8,10 +8,12 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import urllib.error
+import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import parse_qs, unquote
 
 import pytest
 import yaml
@@ -797,6 +799,7 @@ def fake(monkeypatch):
     f = FakeRclone()
     monkeypatch.setattr(subprocess, "run", f)
     monkeypatch.setattr(shutil, "which", lambda n: "/usr/bin/" + n)
+    monkeypatch.setattr(publish_mod, "notify_hub", lambda url: "notified")  # a fake bucket has a fake hub
     return f
 
 
@@ -1107,3 +1110,97 @@ def test_dry_run_reports_a_missing_page_but_does_not_diff_an_existing_one(projec
     assert out["feed"] == ["index.html"] and not out["new"] and not out["changed"]
     _publish(project, now=T0 + timedelta(days=1))
     assert (dest / "index.html").is_file() and _dry(project)["feed"] == []
+
+
+# ---------- WebSub: podcast apps are told of each publish ----------
+
+REAL_NOTIFY_HUB = publish_mod.notify_hub  # taken at import, before the autouse stub replaces it
+
+
+def test_feed_names_the_websub_hub():
+    xml = feed_mod.build_xml({}, "https://pub.example.dev", [], "cover-x.png", {})
+    links = ET.fromstring(xml).find("channel").findall(f"{{{feed_mod.ATOM}}}link")
+    assert {"href": "https://pubsubhubbub.appspot.com/", "rel": "hub"} in [dict(l.attrib) for l in links]
+
+
+def _as_s3(monkeypatch):
+    """A local-folder target that publish treats as S3 (endpoint set); rclone ignores the endpoint for a path."""
+    real = publish_mod.resolve_target
+
+    def resolve(config, root):
+        t = real(config, root)
+        t.endpoint = "https://s3.example.dev"
+        t.creds = {"S3_ACCESS_KEY_ID": "test-key", "S3_SECRET_ACCESS_KEY": "test-secret"}
+        return t
+    monkeypatch.setattr(publish_mod, "resolve_target", resolve)
+
+
+@needs_rclone
+def test_publish_to_s3_notifies_the_hub_after_feed_and_page(project, monkeypatch):
+    _local_remote(project)
+    _lesson(project, "01-find", "A", 1, b"first")
+    _as_s3(monkeypatch)
+    inject = Inject(monkeypatch)
+    pings = []
+
+    def notify(url):
+        pings.append(url)
+        inject.calls.append(["hub", url])
+        return "notified"
+    monkeypatch.setattr(publish_mod, "notify_hub", notify)
+    out = _publish(project)
+    assert pings == [out["feed_url"]] and out["feed_url"].endswith("/feed.xml") and out["hub"] == "notified"
+    names = [c[0] if c[0] == "hub" else Path(c[3]).name if c[1] == "copyto" else c[1] for c in inject.calls]
+    assert names.index("hub") > names.index("index.html") > max(i for i, n in enumerate(names) if n == "feed.xml")
+
+
+@needs_rclone
+def test_a_failed_hub_notification_does_not_fail_the_publish(project, monkeypatch):
+    dest = _local_remote(project)
+    _lesson(project, "01-find", "A", 1, b"first")
+    _as_s3(monkeypatch)
+    monkeypatch.setattr(publish_mod, "notify_hub", lambda url: "failed: hub answered HTTP 503")
+    monkeypatch.chdir(project)
+    result = CliRunner().invoke(app, ["publish", "--json"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)["hub"] == "failed: hub answered HTTP 503"
+    assert _complete(dest)
+    result = CliRunner().invoke(app, ["publish"])
+    assert result.exit_code == 0 and "warning: podcast apps were not notified" in result.output
+
+
+@needs_rclone
+def test_publish_into_a_local_folder_never_notifies_the_hub(project):
+    _local_remote(project)
+    _lesson(project, "01-find", "A", 1, b"first")
+    assert _publish(project)["hub"] == "skipped"  # the autouse stub raises if the hub is notified
+
+
+class _Resp:
+    def __init__(self, status):
+        self.status = status
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+@pytest.mark.parametrize("answer, expected", [
+    (_Resp(204), "notified"),
+    (urllib.error.HTTPError("u", 503, "busy", {}, None), "failed: hub answered HTTP 503"),
+    (urllib.error.URLError("no route"), "failed: <urlopen error no route>"),
+])
+def test_notify_hub_posts_the_feed_url_and_reports_the_outcome(monkeypatch, answer, expected):
+    sent = []
+
+    def urlopen(req, timeout):
+        sent.append((req.full_url, req.get_method(), parse_qs(req.data.decode()), timeout))
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    assert REAL_NOTIFY_HUB("https://pub.example.dev/feed.xml") == expected
+    assert sent == [("https://pubsubhubbub.appspot.com/", "POST",
+                     {"hub.mode": ["publish"], "hub.url": ["https://pub.example.dev/feed.xml"]}, 10)]

@@ -21,6 +21,7 @@ FEED_FILE = "feed.xml"
 COVER_SIZE = 1500                # Apple's minimum is 1400
 ITUNES = "http://www.itunes.com/dtds/podcast-1.0.dtd"
 ATOM = "http://www.w3.org/2005/Atom"
+WEBSUB_HUB = "https://pubsubhubbub.appspot.com/"  # podcast apps subscribe here and are told of each publish
 PODCAST_NS = "https://podcastindex.org/namespace/1.0"
 CHAPTERS_TYPE = "application/json+chapters"
 CHAPTERS_VERSION = "1.2.0"
@@ -289,6 +290,7 @@ def build_xml(config: dict, base: str, items: list[tuple[datetime, ET.Element]],
     ET.SubElement(ch, "title").text = fields["title"]
     ET.SubElement(ch, f"{{{ATOM}}}link", {"href": f"{base}/{FEED_FILE}", "rel": "self",
                                           "type": "application/rss+xml"})
+    ET.SubElement(ch, f"{{{ATOM}}}link", {"href": WEBSUB_HUB, "rel": "hub"})
     ET.SubElement(ch, "link").text = base + "/"
     ET.SubElement(ch, "description").text = fields["description"]
     ET.SubElement(ch, "language").text = fields["language"]

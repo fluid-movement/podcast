@@ -1,0 +1,4 @@
+- `src/podcasts/feed.py` `build_xml`: add `<atom:link rel="hub">` beside the existing rel=self link; hub URL is a module constant `WEBSUB_HUB`.
+- `src/podcasts/publish.py` `publish`: after feed.xml and index.html are PUT, call `notify_hub(feed_url)` (urllib POST, form-encoded, 10 s timeout, 2xx = ok) unless the target is a local folder (`Target.endpoint` empty). Summary gains `hub`: "notified", "skipped" or "failed: <reason>".
+- `src/podcasts/cli.py` `publish`: print a warning line when the hub notification failed.
+- Tests in `tests/test_feed.py` use the local-folder target; stub `notify_hub` so nothing reaches the network.

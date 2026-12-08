@@ -59,6 +59,12 @@ and replaced on every publish; for a store that serves an index document the bar
 `publish.prefix` it sits at `<prefix>/index.html`. `podcast publish --dry-run` lists `index.html` under
 `feed` when it is missing.
 
+Podcast apps check a feed on their own schedule, which for a feed with few followers can be hours.
+So the feed names a WebSub hub (Google's, `https://pubsubhubbub.appspot.com/`), and after each
+publish `podcast publish` tells the hub the feed changed; apps that subscribed there (Pocket Casts
+does) fetch it within minutes. A failed notification only prints a warning: the publish itself has
+succeeded, and apps find the change at their next regular check.
+
 In the TUI press `p` to publish (it asks first when episodes would be removed and then passes `--remove`).
 Publish is explicit: rendering never uploads.
 

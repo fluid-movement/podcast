@@ -11,6 +11,9 @@ import fcntl
 import hashlib
 import os
 import tempfile
+import urllib.error
+import urllib.parse
+import urllib.request
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -27,6 +30,21 @@ GRACE = timedelta(days=7)          # an object stays this long after the feed st
 FUTURE_LIMIT = timedelta(days=1)   # a live date further ahead than this is a clock accident: refuse
 NO_CACHE = "Cache-Control: no-cache"
 CHAPTERS_HEADER = f"Content-Type: {feedmod.CHAPTERS_TYPE}"
+HUB_TIMEOUT = 10  # seconds
+
+
+def notify_hub(feed_url: str) -> str:
+    """Tell the WebSub hub the feed changed, so subscribed apps fetch it now: "notified" or "failed: why"."""
+    body = urllib.parse.urlencode({"hub.mode": "publish", "hub.url": feed_url}).encode()
+    try:
+        with urllib.request.urlopen(urllib.request.Request(feedmod.WEBSUB_HUB, data=body, method="POST"),
+                                    timeout=HUB_TIMEOUT) as resp:
+            status = resp.status
+    except urllib.error.HTTPError as e:
+        status = e.code
+    except (OSError, ValueError) as e:
+        return f"failed: {e}"
+    return "notified" if 200 <= status < 300 else f"failed: hub answered HTTP {status}"
 
 
 def lock_path(spec: str) -> Path:
@@ -240,13 +258,17 @@ def publish(root: Path, config: dict, now: datetime | None = None, remove: bool 
         index.write_bytes(page.render(xml))
         remote.put(index, page.INDEX_FILE, (NO_CACHE, "Content-Type: text/html; charset=utf-8"), always=True)
 
+        # the hub tells subscribed apps to fetch the feed now; a local folder (tests) has no public feed to fetch
+        feed_url = f"{state.base}/{FEED_FILE}"
+        hub = notify_hub(feed_url) if target.endpoint else "skipped"
+
         # (6) delete what neither the feed nor a young retired entry references
         keep = feed_keys | set(retired) | {FEED_FILE, page.INDEX_FILE}
         doomed = sorted(k for k in state.listing if k not in keep)
         for key in doomed:
             remote.delete(key)
 
-    return {"remote": spec, "published": True, "feed_url": f"{state.base}/{FEED_FILE}",
+    return {"remote": spec, "published": True, "feed_url": feed_url, "hub": hub,
             "episodes": len(items), "new_episodes": len(new_dates),
             "updated_episodes": sum(1 for c in changes["changed"] if "audio" in c["fields"]),
             "removed_episodes": len(changes["removed"]), "retired": sorted(retired), "pruned": doomed}
