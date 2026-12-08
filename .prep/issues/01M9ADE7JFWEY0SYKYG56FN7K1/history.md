@@ -1,0 +1,1 @@
+- 2026-12-08T08:52:11Z claude-code: Mutations: region passthrough disabled -> region test fails; provider back to Cloudflare -> env test fails; rename hint removed -> old_r2_keys test fails; R2-only host check -> 6 parse cases fail. Full checks: 206 passed, 6 skipped; go test/vet ok.
