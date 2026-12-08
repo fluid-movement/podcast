@@ -12,7 +12,7 @@ setup: deps install
 deps:
     uv sync
 
-# Check the tools publishing needs (rclone uploads to Cloudflare R2)
+# Check the tools publishing needs (rclone uploads to the S3 bucket)
 check-tools:
     @command -v rclone >/dev/null || { echo "rclone missing: brew install rclone"; exit 1; }
     @command -v ffmpeg >/dev/null || { echo "ffmpeg missing: brew install ffmpeg"; exit 1; }

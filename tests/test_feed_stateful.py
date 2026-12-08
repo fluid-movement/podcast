@@ -66,7 +66,7 @@ def _make_project(root: Path) -> None:
     cfg["voice"] = "v1"
     cfg["publish"] = {"title": "Lessons", "author": "Me"}
     (root / "podcast.yaml").write_text(yaml.safe_dump(cfg))
-    (root / ".env").write_text(f"R2_PUBLIC_URL={PREFIX}\nPODCAST_PUBLISH_DIR={root.parent / 'bucket'}\n")
+    (root / ".env").write_text(f"PUBLIC_URL={PREFIX}\nPODCAST_PUBLISH_DIR={root.parent / 'bucket'}\n")
 
 
 def test_probe_duration_on_a_real_mp3(tmp_path):

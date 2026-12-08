@@ -36,8 +36,8 @@ def proj(tmp_path, monkeypatch):
     cfg = yaml.safe_load((REPO / "podcast.yaml").read_text())
     cfg["publish"]["prefix"] = None
     (tmp_path / "podcast.yaml").write_text(yaml.safe_dump(cfg))
-    (tmp_path / ".env").write_text("R2_S3_URL=https://acct.r2.cloudflarestorage.com/lessons\n"
-                                   "R2_PUBLIC_URL=https://pub.example.dev\nR2_ACCESS_KEY_ID=k\nR2_SECRET_ACCESS_KEY=s\n")
+    (tmp_path / ".env").write_text("S3_URL=https://acct.r2.cloudflarestorage.com/lessons\n"
+                                   "PUBLIC_URL=https://pub.example.dev\nS3_ACCESS_KEY_ID=k\nS3_SECRET_ACCESS_KEY=s\n")
     (tmp_path / "lessons" / "s" / "01-a.md").write_text(LESSON)
     monkeypatch.chdir(tmp_path)
     return tmp_path

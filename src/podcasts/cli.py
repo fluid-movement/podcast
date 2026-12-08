@@ -368,7 +368,7 @@ def publish(as_json: Annotated[bool, typer.Option("--json")] = False,
             dry_run: Annotated[bool, typer.Option("--dry-run", help="Upload nothing; list changes against the live feed.")] = False,
             remove: Annotated[bool, typer.Option(
                 "--remove", help="Also remove live episodes whose lesson is gone (otherwise publish refuses).")] = False):
-    """Publish the feed to the R2 bucket in .env (R2_S3_URL), below publish.prefix; safe to repeat.
+    """Publish the feed to the S3 bucket in .env (S3_URL), below publish.prefix; safe to repeat.
 
     The live feed.xml is the only published state. Order: upload missing audio and cover, replace feed.xml,
     then delete bucket objects neither the feed nor a retired entry younger than 7 days references.

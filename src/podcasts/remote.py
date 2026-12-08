@@ -7,7 +7,7 @@ import os
 import subprocess
 from pathlib import Path
 
-from .pubsettings import R2_REMOTE, FeedError, Target
+from .pubsettings import S3_REMOTE, FeedError, Target
 
 # Messages rclone prints when it cannot reach the network at all.
 _OFFLINE_HINTS = ("no such host", "dial tcp", "i/o timeout", "network is unreachable", "connection refused",
@@ -35,15 +35,17 @@ class Remote:
         self.secrets = [v for v in target.creds.values() if v]  # redacted from rclone errors
         self.env = dict(os.environ)
         if target.endpoint:  # defined for the subprocess only; no config file is touched
-            prefix = f"RCLONE_CONFIG_{R2_REMOTE.upper()}_"
+            prefix = f"RCLONE_CONFIG_{S3_REMOTE.upper()}_"
             self.env.update({
                 prefix + "TYPE": "s3",
-                prefix + "PROVIDER": "Cloudflare",
-                prefix + "ACCESS_KEY_ID": target.creds["R2_ACCESS_KEY_ID"],
-                prefix + "SECRET_ACCESS_KEY": target.creds["R2_SECRET_ACCESS_KEY"],
+                prefix + "PROVIDER": "Other",
+                prefix + "ACCESS_KEY_ID": target.creds["S3_ACCESS_KEY_ID"],
+                prefix + "SECRET_ACCESS_KEY": target.creds["S3_SECRET_ACCESS_KEY"],
                 prefix + "ENDPOINT": target.endpoint,
-                prefix + "NO_CHECK_BUCKET": "true",  # a token limited to one bucket cannot create buckets
+                prefix + "NO_CHECK_BUCKET": "true",  # a key limited to one bucket cannot create buckets
             })
+            if target.region:
+                self.env[prefix + "REGION"] = target.region
 
     def dest(self, name: str = "") -> str:
         if not name:

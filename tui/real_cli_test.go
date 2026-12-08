@@ -38,8 +38,8 @@ func realRunner(t *testing.T) *Runner {
 		t.Fatal(err)
 	}
 	write("podcast.yaml", "voice: v1\nlanguage: English\ntts:\n  model: fake-model\n")
-	// PODCAST_PUBLISH_DIR (internal) makes the local folder the bucket prefix instead of R2
-	write(".env", "R2_PUBLIC_URL=https://pub.example.dev\nPODCAST_PUBLISH_DIR="+bucket+"\n")
+	// PODCAST_PUBLISH_DIR (internal) makes the local folder the bucket prefix instead of S3
+	write(".env", "PUBLIC_URL=https://pub.example.dev\nPODCAST_PUBLISH_DIR="+bucket+"\n")
 	write("voices/v1.wav", "wav")
 	write("voices/v1.txt", "Reference.\n")
 	write("lessons/s/01-a.md", "---\nid: s-01-a\ntitle: A\nseries: S\n---\n\nSome notes.\n")

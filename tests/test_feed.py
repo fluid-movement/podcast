@@ -47,8 +47,8 @@ def _lesson(root: Path, slug: str, title: str, episode: int, audio: bytes, extra
 
 
 S3_URL = "https://acct123.r2.cloudflarestorage.com/lessons"
-ENV = {"R2_S3_URL": S3_URL, "R2_PUBLIC_URL": PREFIX, "R2_ACCESS_KEY_ID": "kid-secret-1",
-       "R2_SECRET_ACCESS_KEY": "sak-secret-2"}
+ENV = {"S3_URL": S3_URL, "PUBLIC_URL": PREFIX, "S3_ACCESS_KEY_ID": "kid-secret-1",
+       "S3_SECRET_ACCESS_KEY": "sak-secret-2"}
 
 
 def _edit_env(root: Path, **values) -> None:
@@ -307,8 +307,8 @@ def test_check_validates_publish_and_description(project):
     _edit_config(project, remote="lessons", base_url="https://x", prefix="/feed/", cover="missing.png", bogus=1,
                  title=5)
     text = "\n".join(check_lesson(Lesson.load(ok.notes)))
-    for needle in ("publish.remote is not a known setting: set R2_S3_URL in .env",
-                   "publish.base_url is not a known setting: set R2_PUBLIC_URL in .env", "publish.prefix must be",
+    for needle in ("publish.remote is not a known setting: set S3_URL in .env",
+                   "publish.base_url is not a known setting: set PUBLIC_URL in .env", "publish.prefix must be",
                    "publish.cover: file", "publish.bogus", "publish.title"):
         assert needle in text
 
@@ -677,12 +677,12 @@ def test_publish_failures_are_clear(project, monkeypatch):
     _edit_env(project, **dict.fromkeys(ENV))
     res = runner.invoke(app, ["publish"])
     assert res.exit_code == 1 and "publish is not set up" in res.output and "README" in res.output
-    _edit_env(project, **ENV | {"R2_PUBLIC_URL": None})
+    _edit_env(project, **ENV | {"PUBLIC_URL": None})
     res = runner.invoke(app, ["publish"])
-    assert res.exit_code == 1 and "R2 keys missing from .env: R2_PUBLIC_URL" in res.output
-    _edit_env(project, **ENV | {"R2_S3_URL": None})
+    assert res.exit_code == 1 and "publish keys missing from .env: PUBLIC_URL" in res.output
+    _edit_env(project, **ENV | {"S3_URL": None})
     res = runner.invoke(app, ["publish"])
-    assert res.exit_code == 1 and "R2 keys missing from .env: R2_S3_URL" in res.output
+    assert res.exit_code == 1 and "publish keys missing from .env: S3_URL" in res.output
 
 
 def test_expected_failures_are_json_errors_without_traceback(project, monkeypatch):
@@ -755,13 +755,14 @@ def test_check_warns_about_duplicate_episodes(project):
     assert any("episode 1 more than once" in w for w in out["_warnings"])
 
 
-R2_VALUES = {"R2_S3_URL": "https://acct123.r2.cloudflarestorage.com/lessons", "R2_PUBLIC_URL": PREFIX,
-             "R2_ACCESS_KEY_ID": "key-id-secret", "R2_SECRET_ACCESS_KEY": "sec-value-xyz"}
+S3_VALUES = {"S3_URL": "https://s3.example.de/lessons", "PUBLIC_URL": PREFIX,
+             "S3_ACCESS_KEY_ID": "key-id-secret", "S3_SECRET_ACCESS_KEY": "sec-value-xyz"}
 
 
 @pytest.fixture
-def no_r2_env(monkeypatch):
-    for key in (*R2_VALUES, "PODCAST_PUBLISH_DIR"):
+def no_s3_env(monkeypatch):
+    for key in (*S3_VALUES, "S3_REGION", "R2_S3_URL", "R2_PUBLIC_URL", "R2_ACCESS_KEY_ID",
+                "R2_SECRET_ACCESS_KEY", "PODCAST_PUBLISH_DIR"):
         monkeypatch.delenv(key, raising=False)
 
 
@@ -794,55 +795,55 @@ def fake(monkeypatch):
     return f
 
 
-def test_r2_bucket_from_env_file(project, fake, no_r2_env):
+def test_s3_bucket_from_env_file(project, fake, no_s3_env):
     _lesson(project, "01-find", "A", 1, b"a")
-    _write_env(project, **R2_VALUES)
+    _write_env(project, **S3_VALUES)
     _edit_config(project, prefix="feed")
     res = runner.invoke(app, ["publish", "--json"])
     assert res.exit_code == 0, res.output
     out = json.loads(res.stdout)
-    assert out["remote"] == "podcastr2:lessons/feed" and out["feed_url"] == "https://pub-x.r2.dev/feed/feed.xml"
-    assert fake.calls[0][-1] == "podcastr2:lessons/feed" and fake.calls[-1][3] == "podcastr2:lessons/feed/feed.xml"
+    assert out["remote"] == "podcasts3:lessons/feed" and out["feed_url"] == "https://pub-x.r2.dev/feed/feed.xml"
+    assert fake.calls[0][-1] == "podcasts3:lessons/feed" and fake.calls[-1][3] == "podcasts3:lessons/feed/feed.xml"
     env = fake.envs[0]
-    assert env["RCLONE_CONFIG_PODCASTR2_TYPE"] == "s3"
-    assert env["RCLONE_CONFIG_PODCASTR2_PROVIDER"] == "Cloudflare"
-    assert env["RCLONE_CONFIG_PODCASTR2_ACCESS_KEY_ID"] == "key-id-secret"
-    assert env["RCLONE_CONFIG_PODCASTR2_SECRET_ACCESS_KEY"] == "sec-value-xyz"
-    assert env["RCLONE_CONFIG_PODCASTR2_ENDPOINT"] == "https://acct123.r2.cloudflarestorage.com"
+    assert env["RCLONE_CONFIG_PODCASTS3_TYPE"] == "s3"
+    assert env["RCLONE_CONFIG_PODCASTS3_PROVIDER"] == "Other"
+    assert env["RCLONE_CONFIG_PODCASTS3_ACCESS_KEY_ID"] == "key-id-secret"
+    assert env["RCLONE_CONFIG_PODCASTS3_SECRET_ACCESS_KEY"] == "sec-value-xyz"
+    assert env["RCLONE_CONFIG_PODCASTS3_ENDPOINT"] == "https://s3.example.de"
     # secrets go through the environment only, never the command line, and no config file is named
     for cmd in fake.calls:
-        assert not any(v in " ".join(cmd) for v in R2_VALUES.values())
+        assert not any(v in " ".join(cmd) for v in S3_VALUES.values())
         assert "--config" not in cmd
     assert "sec-value-xyz" not in res.output
 
 
-def test_process_environment_overrides_env_file(project, fake, no_r2_env, monkeypatch):
+def test_process_environment_overrides_env_file(project, fake, no_s3_env, monkeypatch):
     _lesson(project, "01-find", "A", 1, b"a")
-    _write_env(project, **R2_VALUES)
-    monkeypatch.setenv("R2_SECRET_ACCESS_KEY", "from-process")
+    _write_env(project, **S3_VALUES)
+    monkeypatch.setenv("S3_SECRET_ACCESS_KEY", "from-process")
     assert runner.invoke(app, ["publish"]).exit_code == 0
-    assert fake.envs[0]["RCLONE_CONFIG_PODCASTR2_SECRET_ACCESS_KEY"] == "from-process"
+    assert fake.envs[0]["RCLONE_CONFIG_PODCASTS3_SECRET_ACCESS_KEY"] == "from-process"
 
 
-def test_missing_r2_keys_are_named_without_values(project, fake, no_r2_env):
+def test_missing_s3_keys_are_named_without_values(project, fake, no_s3_env):
     _lesson(project, "01-find", "A", 1, b"a")
-    _write_env(project, R2_S3_URL=R2_VALUES["R2_S3_URL"], R2_ACCESS_KEY_ID="key-id-secret")
+    _write_env(project, S3_URL=S3_VALUES["S3_URL"], S3_ACCESS_KEY_ID="key-id-secret")
     res = runner.invoke(app, ["publish"])
-    assert res.exit_code == 1 and "R2_PUBLIC_URL, R2_SECRET_ACCESS_KEY" in res.output and "README" in res.output
+    assert res.exit_code == 1 and "PUBLIC_URL, S3_SECRET_ACCESS_KEY" in res.output and "README" in res.output
     assert "key-id-secret" not in res.output and "acct123" not in res.output
     assert not fake.calls  # nothing is built or listed when the setup is incomplete
 
     res = runner.invoke(app, ["check"])
-    assert res.exit_code == 1 and "R2_SECRET_ACCESS_KEY" in res.output and "README" in res.output
+    assert res.exit_code == 1 and "S3_SECRET_ACCESS_KEY" in res.output and "README" in res.output
     assert "key-id-secret" not in res.output
 
-    _write_env(project, **R2_VALUES)
+    _write_env(project, **S3_VALUES)
     assert runner.invoke(app, ["check"]).exit_code == 0
 
 
-def test_rclone_error_redacts_secrets(project, monkeypatch, no_r2_env):
+def test_rclone_error_redacts_secrets(project, monkeypatch, no_s3_env):
     _lesson(project, "01-find", "A", 1, b"a")
-    _write_env(project, **R2_VALUES)
+    _write_env(project, **S3_VALUES)
     monkeypatch.setattr(shutil, "which", lambda n: "/usr/bin/" + n)
 
     def leaky(cmd, **kw):
@@ -851,30 +852,50 @@ def test_rclone_error_redacts_secrets(project, monkeypatch, no_r2_env):
     monkeypatch.setattr(subprocess, "run", leaky)
     res = runner.invoke(app, ["publish"])
     assert res.exit_code == 1 and "rclone failed" in res.output
-    assert "sec-value-xyz" not in res.output and "acct123" not in res.output and "***" in res.output
+    assert "sec-value-xyz" not in res.output and "***" in res.output
 
 
 @pytest.mark.parametrize("url, error", [
+    ("https://s3.example.de/lessons", None),
+    ("https://s3.example.de/lessons/", None),
     ("https://acct123.r2.cloudflarestorage.com/lessons", None),
-    ("https://acct123.r2.cloudflarestorage.com/lessons/", None),
-    ("https://acct123.eu.r2.cloudflarestorage.com/lessons", None),
-    ("http://acct123.r2.cloudflarestorage.com/lessons", "must be https://"),
-    ("https://acct123.example.com/lessons", "must be https://"),
-    ("https://r2.cloudflarestorage.com/lessons", "must be https://"),
-    ("https://acct123.r2.cloudflarestorage.com", "has no bucket"),
-    ("https://acct123.r2.cloudflarestorage.com/lessons/feed", "must end at the bucket"),
-    ("https://acct123.r2.cloudflarestorage.com/lessons?x=1", "nothing after the bucket"),
+    ("https://s3.example.de:8443/lessons", None),
+    ("http://s3.example.de/lessons", "must be https://"),
+    ("https:///lessons", "must be https://"),
+    ("https://s3.example.de", "has no bucket"),
+    ("https://s3.example.de/lessons/feed", "must end at the bucket"),
+    ("https://s3.example.de/lessons?x=1", "nothing after the bucket"),
 ])
-def test_s3_url_gives_endpoint_bucket_and_account(url, error):
+def test_s3_url_gives_endpoint_and_bucket(url, error):
     from podcasts.pubsettings import parse_s3_url
 
     if error is None:
-        endpoint, bucket, account = parse_s3_url(url)
-        assert bucket == "lessons" and account == "acct123" and endpoint == url.split("/lessons")[0]
+        endpoint, bucket = parse_s3_url(url)
+        assert bucket == "lessons" and endpoint == url.split("/lessons")[0]
     else:
         with pytest.raises(ValueError, match=error) as e:
             parse_s3_url(url)
-        assert "acct123" not in str(e.value)
+        assert "example" not in str(e.value)
+
+
+def test_region_is_passed_to_rclone_only_when_set(project, fake, no_s3_env):
+    _lesson(project, "01-find", "A", 1, b"a")
+    _write_env(project, **S3_VALUES)
+    runner.invoke(app, ["publish", "--dry-run", "--json"])
+    assert "RCLONE_CONFIG_PODCASTS3_REGION" not in fake.envs[0]
+    _write_env(project, **S3_VALUES, S3_REGION="garage")
+    runner.invoke(app, ["publish", "--dry-run", "--json"])
+    assert fake.envs[-1]["RCLONE_CONFIG_PODCASTS3_REGION"] == "garage"
+
+
+def test_old_r2_keys_name_their_replacement(project, fake, no_s3_env):
+    _lesson(project, "01-find", "A", 1, b"a")
+    _write_env(project, R2_S3_URL="https://acct123.r2.cloudflarestorage.com/lessons", R2_PUBLIC_URL=PREFIX,
+               R2_ACCESS_KEY_ID="key-id-secret", R2_SECRET_ACCESS_KEY="sec-value-xyz")
+    res = runner.invoke(app, ["publish"])
+    assert res.exit_code == 1 and not fake.calls
+    assert "R2_S3_URL is now S3_URL" in res.output and "R2_SECRET_ACCESS_KEY is now S3_SECRET_ACCESS_KEY" in res.output
+    assert "acct123" not in res.output and "sec-value-xyz" not in res.output
 
 
 @needs_rclone
@@ -892,11 +913,11 @@ def test_prefix_places_objects_and_urls_below_it(project):
 
 def test_bad_env_values_are_named_but_never_printed(project):
     lesson = _lesson(project, "01-find", "A", 1, b"a")
-    _edit_env(project, R2_S3_URL="https://acct123.r2.cloudflarestorage.com", R2_PUBLIC_URL="pub-x.r2.dev",
-              R2_SECRET_ACCESS_KEY=None)
+    _edit_env(project, S3_URL="https://acct123.r2.cloudflarestorage.com", PUBLIC_URL="pub-x.r2.dev",
+              S3_SECRET_ACCESS_KEY=None)
     text = "\n".join(check_lesson(Lesson.load(lesson.notes)))
-    assert "R2 keys missing from .env: R2_SECRET_ACCESS_KEY" in text
-    assert "R2_S3_URL in .env has no bucket" in text and "R2_PUBLIC_URL in .env must be" in text
+    assert "publish keys missing from .env: S3_SECRET_ACCESS_KEY" in text
+    assert "S3_URL in .env has no bucket" in text and "PUBLIC_URL in .env must be" in text
     assert "acct123" not in text and "pub-x" not in text and "kid-secret-1" not in text
     _edit_env(project, **dict.fromkeys(ENV))
     assert check_lesson(Lesson.load(lesson.notes)) == []  # nothing set: publish is simply not set up

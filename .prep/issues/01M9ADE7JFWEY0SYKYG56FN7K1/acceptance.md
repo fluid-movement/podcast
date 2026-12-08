@@ -1,0 +1,5 @@
+- [ ] publish reads endpoint+bucket from S3_URL (any https host, one path segment), base from PUBLIC_URL (+prefix), creds from S3_ACCESS_KEY_ID/S3_SECRET_ACCESS_KEY; rclone remote uses provider Other and S3_REGION when set
+- [ ] Old R2_* keys produce a message naming the replacing S3_* key; check and publish name problems by key only, never values
+- [ ] README and .env.example describe the any-S3 (Garage) setup; no account-specific values
+- [ ] Tests cover S3_URL parsing (good non-R2 host, http, missing bucket, extra path), region passthrough, R2 rename hint; each new test shown failing against a mutation
+- [ ] Full checks pass

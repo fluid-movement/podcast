@@ -373,10 +373,10 @@ def check_settings(config: dict, root: Path | None = None) -> list[str]:
 
 
 def check_lesson(lesson: Lesson) -> list[str]:
-    from .pubsettings import r2_problems
+    from .pubsettings import publish_env_problems
 
     problems = [f"{lesson.notes.name}: {p}" for p in check_settings(lesson.config, lesson.root)]
-    problems += [f"{lesson.notes.name}: {p}" for p in r2_problems(lesson.config, lesson.root)]
+    problems += [f"{lesson.notes.name}: {p}" for p in publish_env_problems(lesson.config, lesson.root)]
     if lesson.id is None:
         problems.append(lesson.id_hint if "id" not in lesson.meta else
                         f"{lesson.notes.name}: id must be non-empty text, e.g. id: {lesson.suggested_id}")

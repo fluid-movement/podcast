@@ -15,7 +15,7 @@ from pathlib import Path
 from urllib.parse import quote, unquote, urlparse
 
 from .project import FormatError, Lesson, find_lessons, id_error, lesson_status, parse_script
-from .pubsettings import DEFAULTS, FeedError, check_publish, pub, r2_problems  # noqa: F401 (re-exported)
+from .pubsettings import DEFAULTS, FeedError, check_publish, pub, publish_env_problems  # noqa: F401 (re-exported)
 
 FEED_FILE = "feed.xml"
 COVER_SIZE = 1500                # Apple's minimum is 1400

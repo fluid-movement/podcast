@@ -42,8 +42,9 @@ Rendering is cached per paragraph: edit a sentence in a script and only that par
 
 ## Publish to your phone
 
-`podcast publish` puts one podcast feed for all lessons into a public Cloudflare R2
-bucket with rclone. No server runs anywhere; R2 serves static files. Your podcast app subscribes to
+`podcast publish` puts one podcast feed for all lessons into an S3-compatible bucket with rclone; the
+bucket is served as a static website. The setup below uses [Garage](https://garagehq.deuxfleurs.fr)
+on a server running Coolify; any S3 storage with a public URL works. Your podcast app subscribes to
 the feed URL and keeps its own per-episode position and Up Next queue.
 
 ```
@@ -57,20 +58,32 @@ Publish is explicit: rendering never uploads.
 
 One-time setup:
 
-1. Create a free [Cloudflare](https://dash.cloudflare.com) account and open **R2 Object Storage**
-   (it asks for a payment method; the free tier covers a few GB).
-2. Create a bucket, e.g. `lessons`. Its **Settings** show the S3 API URL
-   (`https://<account-id>.r2.cloudflarestorage.com/<bucket>`).
-3. Bucket **Settings > Public access > R2.dev subdomain > Allow Access**. Copy the public URL
-   (`https://pub-<id>.r2.dev`), or connect a custom domain there instead.
-4. R2 **Manage API tokens > Create Account API token**, permission *Object Read & Write*, limited to
-   that bucket. Note the access key id and secret access key (the secret is shown once).
+1. DNS: two `A` records pointing at the server, e.g. `s3.example.de` (uploads) and
+   `podcast.example.de` (the public feed and audio).
+2. Coolify: **New Resource > Service > Garage**. Under Environment Variables set
+   `GARAGE_DEFAULT_BUCKET` to the public domain (`podcast.example.de`): Garage serves a bucket as a
+   website only under a domain equal to its name. In the service configuration set **S3 API URL** to
+   `https://s3.example.de` and **Web URL** to `https://podcast.example.de`, then deploy.
+3. Once, on the server (the image has no shell, so use `docker exec`):
+
+   ```sh
+   G="docker exec <garage-container> /garage"
+   $G bucket website --allow podcast.example.de
+   $G bucket info podcast.example.de     # website enabled; the default key has read/write
+   ```
+
+   The upload key is the template's default key: `SERVICE_USER_GARAGE` (key id) and
+   `SERVICE_PASSWORD_64_GARAGE` (secret) in the service's environment variables.
+4. Check that the website serves byte ranges (podcast apps seek with them): after the first publish,
+   `curl -sI -r 0-1 https://podcast.example.de/feed.xml` answers `206`.
 5. Install rclone (`brew install rclone`). Copy `.env.example` to `.env` in the repo root and fill in
-   `R2_S3_URL` (the S3 API URL, bucket included), `R2_PUBLIC_URL`, `R2_ACCESS_KEY_ID` and
-   `R2_SECRET_ACCESS_KEY`. Everything that names your account or bucket lives in the gitignored `.env`,
-   never in `podcast.yaml`. There is no `rclone config` step: `podcast publish` hands these values to
-   rclone for that run only and never writes `~/.config/rclone`. Bucket creation is turned off, since a
-   token limited to one bucket cannot create buckets.
+   `S3_URL` (`https://s3.example.de/podcast.example.de`: the S3 endpoint, then the bucket),
+   `PUBLIC_URL` (`https://podcast.example.de`), `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` and
+   `S3_REGION=garage` (Garage rejects any other region). Everything that names your server or bucket
+   lives in the gitignored `.env`, never in `podcast.yaml`. There is no `rclone config` step:
+   `podcast publish` hands these values to rclone for that run only and never writes
+   `~/.config/rclone`. Bucket creation is turned off, since a key limited to one bucket cannot create
+   buckets.
 6. Optionally adjust the `publish:` block in `podcast.yaml`:
 
    ```yaml
@@ -86,7 +99,7 @@ One-time setup:
    A lesson may set `description:` in its frontmatter; without it the episode description lists the
    script's chapter headings.
 7. `podcast publish`, then in Pocket Casts: **Discover > search field > paste
-   `<R2_PUBLIC_URL>[/<prefix>]/feed.xml`** (or Profile > Settings > Import / add by URL) and subscribe. Any other
+   `<PUBLIC_URL>[/<prefix>]/feed.xml`** (or Profile > Settings > Import / add by URL) and subscribe. Any other
    podcast app that takes a feed URL works the same way.
 
 How it behaves: episodes are `<series> <n>: <title>`; the GUID is the lesson's `id`, so a re-render
