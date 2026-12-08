@@ -883,9 +883,9 @@ def test_region_is_passed_to_rclone_only_when_set(project, fake, no_s3_env):
     _write_env(project, **S3_VALUES)
     runner.invoke(app, ["publish", "--dry-run", "--json"])
     assert "RCLONE_CONFIG_PODCASTS3_REGION" not in fake.envs[0]
-    _write_env(project, **S3_VALUES, S3_REGION="garage")
+    _write_env(project, **S3_VALUES, S3_REGION="eu-central")
     runner.invoke(app, ["publish", "--dry-run", "--json"])
-    assert fake.envs[-1]["RCLONE_CONFIG_PODCASTS3_REGION"] == "garage"
+    assert fake.envs[-1]["RCLONE_CONFIG_PODCASTS3_REGION"] == "eu-central"
 
 
 def test_old_r2_keys_name_their_replacement(project, fake, no_s3_env):

@@ -12,7 +12,7 @@ README_HINT = "see 'Publish to your phone' in README.md"
 PUBLISH_TEXT_KEYS = ("prefix", "title", "description", "author", "cover")
 # In .env at the repo root, never in the tracked podcast.yaml: everything that names the account or bucket.
 S3_KEYS = ("S3_URL", "PUBLIC_URL", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY")  # required
-REGION_KEY = "S3_REGION"  # optional; Garage needs its s3_region (usually garage)
+REGION_KEY = "S3_REGION"  # optional; for servers that accept only their own region
 # The keys before hosting moved off Cloudflare R2: no longer read, only named in a rename hint.
 RENAMED_KEYS = {"R2_S3_URL": "S3_URL", "R2_PUBLIC_URL": "PUBLIC_URL",
                 "R2_ACCESS_KEY_ID": "S3_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY": "S3_SECRET_ACCESS_KEY"}

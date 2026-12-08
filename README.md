@@ -43,8 +43,7 @@ Rendering is cached per paragraph: edit a sentence in a script and only that par
 ## Publish to your phone
 
 `podcast publish` puts one podcast feed for all lessons into an S3-compatible bucket with rclone; the
-bucket is served as a static website. The setup below uses [Garage](https://garagehq.deuxfleurs.fr)
-on a server running Coolify; any S3 storage with a public URL works. Your podcast app subscribes to
+bucket is served as static files at a public URL. Your podcast app subscribes to
 the feed URL and keeps its own per-episode position and Up Next queue.
 
 ```
@@ -58,33 +57,19 @@ Publish is explicit: rendering never uploads.
 
 One-time setup:
 
-1. DNS: two `A` records pointing at the server, e.g. `s3.example.de` (uploads) and
-   `podcast.example.de` (the public feed and audio).
-2. Coolify: **New Resource > Service > Garage**. Under Environment Variables set
-   `GARAGE_DEFAULT_BUCKET` to the public domain (`podcast.example.de`): Garage serves a bucket as a
-   website only under a domain equal to its name. In the service configuration set **S3 API URL** to
-   `https://s3.example.de` and **Web URL** to `https://podcast.example.de`, then deploy.
-3. Once, on the server (the image has no shell, so use `docker exec`):
-
-   ```sh
-   G="docker exec <garage-container> /garage"
-   $G bucket website --allow podcast.example.de
-   $G bucket info podcast.example.de     # website enabled; the default key has read/write
-   ```
-
-   The upload key is the template's default key: `SERVICE_USER_GARAGE` (key id) and
-   `SERVICE_PASSWORD_64_GARAGE` (secret) in the service's environment variables.
-4. Check that the website serves byte ranges (podcast apps seek with them): after the first publish,
-   `curl -sI -r 0-1 https://podcast.example.de/feed.xml` answers `206`.
-5. Install rclone (`brew install rclone`). Copy `.env.example` to `.env` in the repo root and fill in
-   `S3_URL` (`https://s3.example.de/podcast.example.de`: the S3 endpoint, then the bucket),
-   `PUBLIC_URL` (`https://podcast.example.de`), `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` and
-   `S3_REGION=garage` (Garage rejects any other region). Everything that names your server or bucket
-   lives in the gitignored `.env`, never in `podcast.yaml`. There is no `rclone config` step:
-   `podcast publish` hands these values to rclone for that run only and never writes
-   `~/.config/rclone`. Bucket creation is turned off, since a key limited to one bucket cannot create
-   buckets.
-6. Optionally adjust the `publish:` block in `podcast.yaml`:
+1. Get an S3-compatible bucket whose contents are served at a public https URL, e.g. a self-hosted
+   object store with website hosting or a hosted one with a public domain. Note its S3 endpoint,
+   the bucket name, the public URL and an access key with read & write on that bucket.
+2. Check that the public URL serves byte ranges (podcast apps seek with them): for any file in the
+   bucket, `curl -sI -r 0-1 <public-url>/<file>` answers `206`.
+3. Install rclone (`brew install rclone`). Copy `.env.example` to `.env` in the repo root and fill in
+   `S3_URL` (`https://<s3-host>/<bucket>`: the S3 endpoint, then the bucket), `PUBLIC_URL`,
+   `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` and, if the server expects a particular region,
+   `S3_REGION`. Everything that names your server or bucket lives in the gitignored `.env`, never in
+   `podcast.yaml`. There is no `rclone config` step: `podcast publish` hands these values to rclone
+   for that run only and never writes `~/.config/rclone`. Bucket creation is turned off, since a key
+   limited to one bucket cannot create buckets.
+4. Optionally adjust the `publish:` block in `podcast.yaml`:
 
    ```yaml
    publish:
@@ -98,7 +83,7 @@ One-time setup:
    `podcast check` validates these settings and the `.env` keys (by name; values are never printed).
    A lesson may set `description:` in its frontmatter; without it the episode description lists the
    script's chapter headings.
-7. `podcast publish`, then in Pocket Casts: **Discover > search field > paste
+5. `podcast publish`, then in Pocket Casts: **Discover > search field > paste
    `<PUBLIC_URL>[/<prefix>]/feed.xml`** (or Profile > Settings > Import / add by URL) and subscribe. Any other
    podcast app that takes a feed URL works the same way.
 
