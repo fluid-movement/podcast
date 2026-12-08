@@ -1,0 +1,6 @@
+- [ ] publish uploads index.html after feed.xml (no-cache), below publish.prefix; prune keeps it; local-folder target gets it too
+- [ ] Page shows title, description, author, cover, feed URL link, Pocket Casts/Apple/Overcast deep links, robots noindex, lang from feed language
+- [ ] Page lists every feed item newest first with title, date, duration, description and <audio controls preload=none> on the enclosure URL; rendered from the written feed's items
+- [ ] Self-contained: no <script>, no external URLs except the podcast's own; all text HTML-escaped (test with <, & and quotes in titles/descriptions)
+- [ ] publish --dry-run --json reports a missing index.html as a channel change; an existing page is not diffed
+- [ ] README mentions the page; each new test shown failing against a mutation; full checks pass
