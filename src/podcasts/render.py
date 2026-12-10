@@ -10,8 +10,8 @@ from pathlib import Path
 
 import numpy as np
 
-from .audio import read_wav, trim_silence, write_wav
-from .plan import Plan, Step, audio_path, chunk_cache_dir, episode_files, plan
+from .audio import ends_voiced, finish_chunk, read_wav, write_wav
+from .plan import CHUNK_PROCESSING, Plan, Step, audio_path, chunk_cache_dir, episode_files, plan
 from .project import FormatError, Lesson, sha
 from .stt import DEFAULT_STT, transcribe, word_error_rate
 
@@ -63,29 +63,37 @@ def render_chunk(lesson: Lesson, p: Plan, step: Step, ref_wav: Path, cache: Path
     stt_model = chk.get("stt_model", DEFAULT_STT)
     max_wer = float(chk.get("max_wer", 0.12))
     retries = int(chk.get("retries", 2))
-    best: tuple[float, Path] | None = None
+    best: tuple[tuple, float, bool, Path] | None = None
     for attempt in range(retries + 1):
         t0 = time.time()
         audio, sr = _synth(p.model, text, ref_wav, p.ref_text, p.temperature, p.seed + attempt, p.language)
         cand = tmp_dir / f"{key}.try{attempt}.wav"
-        write_wav(cand, trim_silence(audio, sr), sr)
+        clean = not ends_voiced(audio, sr)  # judged on the raw output: trimming would hide a cut-off
+        write_wav(cand, finish_chunk(audio, sr), sr)
         heard = transcribe(cand, stt_model) if max_wer < 1 else text
         wer = word_error_rate(text, heard)
         log(f"  chunk {key[:6]} try {attempt + 1}: {len(audio) / sr:4.1f}s audio in {time.time() - t0:4.1f}s, "
-            f"WER {wer:.2f}")
-        if best is None or wer < best[0]:
-            best = (wer, cand)
-        if wer <= max_wer:
+            f"WER {wer:.2f}"
+            + ("" if clean else ", ends cut off"))
+        over = wer > max_wer
+        rank = (over, False if over else not clean, wer)  # meets WER + clean end, then meets WER, then lowest WER
+        if best is None or rank < best[0]:
+            best = (rank, wer, clean, cand)
+        if not over and clean:
             break
-        log(f"    heard: {heard[:160]}")
+        if over:
+            log(f"    heard: {heard[:160]}")
         if on_retry and attempt < retries:
             on_retry(attempt + 1, wer)
     assert best is not None
-    if best[0] > max_wer:
-        log(f"  ! chunk {key[:6]} still at WER {best[0]:.2f} after {retries + 1} tries; keeping the best")
+    _, best_wer, best_clean, best_path = best
+    if best_wer > max_wer:
+        log(f"  ! chunk {key[:6]} still at WER {best_wer:.2f} after {retries + 1} tries; keeping the best")
+    elif not best_clean:
+        log(f"  ! chunk {key[:6]} still ends cut off after {retries + 1} tries; keeping the best")
     cache.mkdir(parents=True, exist_ok=True)
-    _write_atomic(cache / f"{key}.json", json.dumps({"text": text, "wer": round(best[0], 3)}))
-    best[1].replace(out)  # the wav appears last: a cached wav always has its json
+    _write_atomic(cache / f"{key}.json", json.dumps({"text": text, "wer": round(best_wer, 3), "clean_end": best_clean}))
+    best_path.replace(out)  # the wav appears last: a cached wav always has its json
     for leftover in tmp_dir.glob(f"{key}.try*.wav"):
         leftover.unlink()
     return out
@@ -177,12 +185,13 @@ def preview_voice(root: Path, voice: str, text: str | None = None) -> Path:
     model_id = tts["model"]
     temperature, seed = float(tts.get("temperature", 0.8)), int(tts.get("seed", 7))
     language = cfg.get("language", "English")
-    key = sha(model_id, ref_wav.read_bytes(), ref_text, text, str(temperature), str(seed), language)
+    key = sha(model_id, ref_wav.read_bytes(), ref_text, text, str(temperature), str(seed), language,
+              CHUNK_PROCESSING)
     out = root / cfg.get("build_dir", "build") / "previews" / f"{voice}-{key[:12]}.wav"
     if out.exists():
         return out
     audio, sr = _synth(model_id, text, ref_wav, ref_text, temperature, seed, language)
-    write_wav(out, trim_silence(audio, sr), sr)
+    write_wav(out, finish_chunk(audio, sr), sr)
     return out
 
 

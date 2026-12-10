@@ -44,14 +44,57 @@ def frame_rms(samples: np.ndarray, sr: int, frame_ms: int = 20) -> np.ndarray:
     return np.sqrt((samples[:usable].reshape(-1, n) ** 2).mean(axis=1))
 
 
-def trim_silence(samples: np.ndarray, sr: int, keep_ms: int = 60, threshold: float = 0.01) -> np.ndarray:
-    """Cut leading/trailing silence, keeping a short margin so words aren't clipped."""
+def _peak_threshold(rms: np.ndarray, rel_db: float, floor: float) -> float:
+    return max(floor, float(rms.max()) * 10 ** (rel_db / 20))
+
+
+def trim_silence(samples: np.ndarray, sr: int, keep_ms: int | None = None, head_ms: int = 70,
+                 tail_ms: int = 200, rel_db: float = -40.0, floor: float = 0.002) -> np.ndarray:
+    """Cut leading/trailing silence, keeping margins so words are not clipped.
+
+    Silence is judged against the clip's own loudest frame (`rel_db` below it, never below the absolute
+    `floor`), so the quiet decay of a final word counts as speech. `keep_ms` sets both margins at once.
+    """
     rms = frame_rms(samples, sr)
-    voiced = np.where(rms > threshold)[0]
+    if len(rms) == 0:
+        return samples
+    voiced = np.where(rms > _peak_threshold(rms, rel_db, floor))[0]
     if len(voiced) == 0:
         return samples
     n = int(sr * 0.02)
-    keep = int(sr * keep_ms / 1000)
-    start = max(0, voiced[0] * n - keep)
-    end = min(len(samples), (voiced[-1] + 1) * n + keep)
+    head = int(sr * (head_ms if keep_ms is None else keep_ms) / 1000)
+    tail = int(sr * (tail_ms if keep_ms is None else keep_ms) / 1000)
+    start = max(0, voiced[0] * n - head)
+    end = min(len(samples), (voiced[-1] + 1) * n + tail)
     return samples[start:end]
+
+
+def apply_fades(samples: np.ndarray, sr: int, in_ms: int = 10, out_ms: int = 40) -> np.ndarray:
+    """Raised-cosine fade-in and fade-out, so a chunk never starts or ends on a click."""
+    out = np.array(samples, dtype=np.float32)
+    for ms, head in ((in_ms, True), (out_ms, False)):
+        n = min(int(sr * ms / 1000), len(out))
+        if n == 0:
+            continue
+        ramp = (0.5 - 0.5 * np.cos(np.pi * (np.arange(n) + 0.5) / n)).astype(np.float32)
+        if head:
+            out[:n] *= ramp
+        else:
+            out[len(out) - n:] *= ramp[::-1]
+    return out
+
+
+def finish_chunk(samples: np.ndarray, sr: int) -> np.ndarray:
+    """The processing every synthesised chunk gets (bump plan.CHUNK_PROCESSING when this changes)."""
+    return apply_fades(trim_silence(samples, sr), sr)
+
+
+def ends_voiced(samples: np.ndarray, sr: int, tail_ms: int = 35, rel_db: float = -30.0,
+                floor: float = 0.002) -> bool:
+    """True when the raw output stops while still loud: its last `tail_ms` is voiced relative to its peak."""
+    rms = frame_rms(samples, sr)
+    n = int(sr * tail_ms / 1000)
+    if len(rms) == 0 or len(samples) < n:
+        return False
+    tail = float(np.sqrt((samples[-n:].astype(np.float64) ** 2).mean()))
+    return tail > _peak_threshold(rms, rel_db, floor)

@@ -7,6 +7,9 @@ import time
 
 import numpy as np
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from audio_helpers import tone  # noqa: E402
+
 from podcasts import render as render_mod
 from podcasts.cli import app
 
@@ -16,7 +19,7 @@ def fake_synth(model_id, text, ref_wav, ref_text, temperature, seed, language):
         child = subprocess.Popen(["sleep", "60"])
         open(os.environ["PODCAST_FAKE_CHILD"], "w").write(str(child.pid))
     time.sleep(float(os.environ.get("PODCAST_FAKE_SLEEP", "0")))
-    return np.sin(np.arange(12000) / 20).astype(np.float32) * 0.3, 24000
+    return tone(12000), 24000
 
 
 render_mod._synth = fake_synth

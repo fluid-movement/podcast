@@ -13,6 +13,7 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
+from audio_helpers import tone
 from podcasts import render as render_mod
 from podcasts.cli import app
 
@@ -106,7 +107,7 @@ def test_preview_caches(project, monkeypatch):
 
     def fake_synth(model_id, text, ref_wav, ref_text, temperature, seed, language):
         calls.append(text)
-        return np.sin(np.arange(24000) / 20).astype(np.float32) * 0.3, 24000
+        return tone(24000), 24000
 
     monkeypatch.setattr(render_mod, "_synth", fake_synth)
     r1 = runner.invoke(app, ["preview", "v1", "--text", "Hello there."])
@@ -126,7 +127,7 @@ def _mock_models(monkeypatch, heard_first_wrong: bool = False):
     attempts = {"n": 0}
 
     def fake_synth(model_id, text, ref_wav, ref_text, temperature, seed, language):
-        return np.sin(np.arange(12000) / 20).astype(np.float32) * 0.3, 24000
+        return tone(12000), 24000
 
     def fake_transcribe(path, model_id=None):
         attempts["n"] += 1

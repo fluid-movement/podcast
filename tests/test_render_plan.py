@@ -12,6 +12,7 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
+from audio_helpers import tone
 from podcasts import render as render_mod
 from podcasts.cli import app
 from podcasts.plan import audio_path, chunk_cache_dir, episode_files, plan
@@ -173,7 +174,7 @@ class FakeTTS:
         self.ref_bytes.append(Path(ref_wav).read_bytes())
         if self.on_call:
             self.on_call(len(self.texts))
-        return np.sin(np.arange(12000) / 20).astype(np.float32) * 0.3, 24000
+        return tone(12000), 24000
 
     def encode(self, wav, out, *a, **k):
         self.encoded_to.append(out)
@@ -248,7 +249,7 @@ def test_status_uses_the_render_plan_chunk_keys(project, monkeypatch):
     assert {f.stem for f in chunk_cache_dir(project).glob("*.wav")} == keys
     assert {f.stem for f in chunk_cache_dir(project).glob("*.json")} == keys
     meta = json.loads((chunk_cache_dir(project) / f"{next(iter(keys))}.json").read_text())
-    assert set(meta) == {"text", "wer"}
+    assert set(meta) == {"text", "wer", "clean_end"}
 
 
 def test_edit_during_render_leaves_lesson_outdated(project, monkeypatch):
@@ -334,3 +335,69 @@ def test_mp3_has_chapters_and_no_id3_text_tags(project, monkeypatch):
     assert [c["tags"]["title"] for c in info["chapters"]] == ["Finding documents", "Scoring"]
     tags = {k.lower() for k in info["format"].get("tags", {})}
     assert not tags & {"title", "artist", "album", "genre", "track", "album_artist"}
+
+
+# ---------- chunk edges ----------
+
+def _cut_off():
+    return np.sin(np.arange(12000) / 20).astype(np.float32) * 0.3  # stops while still voiced
+
+
+def _first_chunk(project, monkeypatch, outcomes):
+    """Render the first chunk; `outcomes[i]` = (raw audio, wer) for try i. Returns (log, seeds, wav, json)."""
+    tts = FakeTTS(monkeypatch)
+    seeds, wers = [], []
+
+    def synth(model_id, text, ref_wav, ref_text, temperature, seed, language):
+        seeds.append(seed)
+        audio, wer = outcomes[len(seeds) - 1]
+        wers.append(wer)
+        return audio, 24000
+
+    monkeypatch.setattr(render_mod, "_synth", synth)
+    monkeypatch.setattr(render_mod, "word_error_rate", lambda a, b: wers[-1])
+    lesson = _lesson(project)
+    p = plan(lesson)
+    step = p.chunks[0]
+    tmp = project / "cache" / "tmp"
+    tmp.mkdir(parents=True)
+    ref = tmp / "ref.wav"
+    ref.write_bytes(p.ref_bytes)
+    cache = chunk_cache_dir(project)
+    lines: list[str] = []
+    out = render_mod.render_chunk(lesson, p, step, ref, cache, tmp, lines.append)
+    del tts
+    return lines, seeds, out, json.loads(out.with_suffix(".json").read_text())
+
+
+def test_a_cut_off_ending_is_retried_with_the_next_seed(project, monkeypatch):
+    lines, seeds, out, meta = _first_chunk(project, monkeypatch, [(_cut_off(), 0.0), (tone(), 0.0)])
+    assert len(seeds) == 2 and seeds[1] == seeds[0] + 1
+    assert meta["clean_end"] is True
+
+
+def test_all_tries_cut_off_keeps_a_try_and_logs_it(project, monkeypatch):
+    lines, seeds, out, meta = _first_chunk(project, monkeypatch, [(_cut_off(), 0.0)] * 3)
+    assert len(seeds) == 3 and meta["clean_end"] is False
+    assert any("cut off" in line and "keeping the best" in line for line in lines)
+    samples, _ = render_mod.read_wav(out)
+    assert abs(samples[-1]) < 0.003  # the fade still applies
+
+
+def test_best_try_prefers_a_clean_ending_among_tries_that_meet_wer(project, monkeypatch):
+    # try 0 over the WER limit but clean; try 1 meets WER but cut off; try 2 meets WER, cut off, lower WER
+    lines, seeds, out, meta = _first_chunk(
+        project, monkeypatch, [(tone(), 0.5), (_cut_off(), 0.1), (_cut_off(), 0.02)])
+    assert meta["wer"] == 0.02 and meta["clean_end"] is False
+
+
+def test_best_try_is_the_lowest_wer_when_none_meets_it(project, monkeypatch):
+    lines, seeds, out, meta = _first_chunk(
+        project, monkeypatch, [(tone(), 0.9), (_cut_off(), 0.4), (tone(), 0.6)])
+    assert meta["wer"] == 0.4
+
+
+def test_a_written_chunk_starts_and_ends_near_zero(project, monkeypatch):
+    lines, seeds, out, meta = _first_chunk(project, monkeypatch, [(tone(), 0.0)])
+    samples, _ = render_mod.read_wav(out)
+    assert abs(samples[0]) < 0.003 and abs(samples[-1]) < 0.003

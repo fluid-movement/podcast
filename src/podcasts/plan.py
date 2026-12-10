@@ -66,9 +66,14 @@ def episodes_dir(lesson: Lesson) -> Path:
     return lesson.root / lesson.config.get("output_dir", "episodes")
 
 
+# Bump when the processing applied to synthesised audio (trim, fades) changes: chunks cached under the
+# old processing must not be reused.
+CHUNK_PROCESSING = "2"
+
+
 def chunk_key(model: str, ref_bytes: bytes, ref_text: str, text: str, temperature: float, seed: int,
               language: str) -> str:
-    return sha(model, ref_bytes, ref_text, text, str(temperature), str(seed), language)
+    return sha(model, ref_bytes, ref_text, text, str(temperature), str(seed), language, CHUNK_PROCESSING)
 
 
 def plan(lesson: Lesson) -> Plan:

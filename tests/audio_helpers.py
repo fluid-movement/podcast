@@ -21,3 +21,13 @@ def put_audio(lesson: Lesson, data: bytes) -> None:
 def drop_audio(lesson: Lesson) -> None:
     for old in episode_files(lesson):
         old.unlink()
+
+
+def tone(n: int = 12000, tail: int = 2400, silence: int = 1200, amp: float = 0.3) -> "np.ndarray":
+    """A synthetic voiced signal that decays over `tail` samples, then `silence` zeros: a clean ending."""
+    import numpy as np
+
+    sig = np.sin(np.arange(n) / 20).astype(np.float32) * amp
+    sig[n - silence - tail:n - silence] *= np.linspace(1.0, 0.0, tail, dtype=np.float32) ** 2
+    sig[n - silence:] = 0
+    return sig

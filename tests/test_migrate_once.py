@@ -246,4 +246,4 @@ def test_id_already_added_to_a_legacy_script_does_not_unmatch_its_mp3(old):
     script = old / "lessons" / "kafka" / "01-c.script.md"
     script.write_text(script.read_text().replace("---\n", "---\nid: kafka-01-c\n", 1))
     assert mig.main(["--root", str(old), "--apply"]) == 0
-    assert (old / "episodes" / "kafka-01-c.3d3aa01c448c.mp3").exists()
+    assert (old / "episodes" / "kafka-01-c.4b22be4a286e.mp3").exists()
