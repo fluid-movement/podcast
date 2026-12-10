@@ -1,0 +1,1 @@
+- 2026-12-10T09:56:55Z claude-code: bench on lessons/elasticsearch/01 (24 chunks): batch 1 0.90 audio/s, 2 1.37, 4 1.77, 8 2.09; cap hits 0 at all sizes; mean WER 0.008-0.011; peak 4572 MB. Set tts.max_batch: 8. Run by the agent at the user request.
