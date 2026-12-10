@@ -1,5 +1,5 @@
-- [ ] with max_batch 4 and a fake engine, a lesson of 10 chunks is synthesized in length-sorted batches of at most 4 texts from one lesson; mutation: unsorted batches fail a test
-- [ ] a chunk failing the check (WER, cut-off end or hit_cap) is retried in a later round up to check.retries, then the best try by today's ranking is cached; mutation: retrying only once fails a test
-- [ ] max_batch 1 renders exactly as today (existing render tests pass unchanged apart from key changes)
-- [ ] a lesson that became done while waiting is not rendered or encoded again after the lock is taken; mutation: no re-filter fails a test
-- [ ] a script is written to a temp file and renamed; a crash mid-write leaves no partial script that plans
+- [x] with max_batch 4 and a fake engine, a lesson of 10 chunks is synthesized in length-sorted batches of at most 4 texts from one lesson; mutation: unsorted batches fail a test
+- [x] a chunk failing the check (WER, cut-off end or hit_cap) is retried in a later round up to check.retries, then the best try by today's ranking is cached; mutation: retrying only once fails a test
+- [x] max_batch 1 renders exactly as today (existing render tests pass unchanged apart from key changes)
+- [x] a lesson that became done while waiting is not rendered or encoded again after the lock is taken; mutation: no re-filter fails a test
+- [x] a script is written to a temp file and renamed; a crash mid-write leaves no partial script that plans

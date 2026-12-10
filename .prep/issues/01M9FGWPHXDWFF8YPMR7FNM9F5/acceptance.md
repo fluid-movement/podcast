@@ -1,2 +1,2 @@
-- [ ] all children done
+- [x] all children done
 - [ ] user runs podcast bench on a real lesson and sets tts.max_batch from the result (agents cannot run TTS)

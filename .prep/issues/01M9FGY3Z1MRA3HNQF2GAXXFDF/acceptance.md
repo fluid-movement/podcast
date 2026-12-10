@@ -1,5 +1,5 @@
-- [ ] assemble(plan, cache) is pure and returns samples and chapter starts in plan order; a test feeds chunks committed in shuffled order and checks order and chapter times; mutation: leaving pauses out of chapter starts fails the test
-- [ ] jobs --json done equals the number of committed chunks of the active lesson; with chunks committed out of order it never decreases; mutation: done = index fails a test
-- [ ] ETA from wall-clock rate of committed non-cached chunks is non-zero mid-render in a log fixture; mutation: summing gaps since the previous event fails
-- [ ] lessons identified by frontmatter id in log, jobs and TUI; two lessons with the same file name in different series are told apart (Go and Python tests)
-- [ ] jobs checks the lock before reading the log (a render ending in between is not reported as died); cache/tmp emptied when the lock is taken
+- [x] assemble(plan, cache) is pure and returns samples and chapter starts in plan order; a test feeds chunks committed in shuffled order and checks order and chapter times; mutation: leaving pauses out of chapter starts fails the test
+- [x] jobs --json done equals the number of committed chunks of the active lesson; with chunks committed out of order it never decreases; mutation: done = index fails a test
+- [x] ETA from wall-clock rate of committed non-cached chunks is non-zero mid-render in a log fixture; mutation: summing gaps since the previous event fails
+- [x] lessons identified by frontmatter id in log, jobs and TUI; two lessons with the same file name in different series are told apart (Go and Python tests)
+- [x] jobs checks the lock before reading the log (a render ending in between is not reported as died); cache/tmp emptied when the lock is taken

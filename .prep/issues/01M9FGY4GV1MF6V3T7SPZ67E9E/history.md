@@ -1,0 +1,11 @@
+- 2026-12-10T08:45:30Z claude-code: orchestrate: impl sonnet, check sonnet, wt /Users/andre/coding/apps/podcasts-wt/batch
+
+- 2026-12-10T08:51:21Z claude-code: Implemented, ready for check: Lessons now render in batch rounds (`render_chunks` in src/podcasts/render.py, working tree of /Users/andre/coding/apps/podcasts-wt/batch, not committed). The render command re-filters its to-do list after taking the lock, script writes go through a temp file and a rename, and `tts.max_batch: 1` is in podcast.yaml. Checks run: - Full `uv run pytest -q tests` after the render change: 275 passed, 1 failed (the config-key coverage test in test_render_plan.py). I fixed that test and re-ran test_render_plan.py and test_batch_render.py (50 passed). - I did not re-run the whole suite after that last fix. - I did not run the Go tests. Mutations, each shown to fail its guarding test in tests/test_batch_render.py and then reverted: - Batches not sorted by length (sort key reduced to the cap factor): the batch test failed. - Retrying only once (`range(min(retries, 1) + 1)`): the retry test failed. - No re-filter after the lock: the re-filter test failed. - Script written in place with `path.write_text`: the crash test failed. Files changed: - src/podcasts/render.py - src/podcasts/cli.py - src/podcasts/scriptgen.py - src/podcasts/project.py - podcast.yaml - tests/test_render_plan.py (one added line) - tests/test_batch_render.py (new)
+
+- 2026-12-10T08:51:21Z claude-code: Problems: None blocking. The report file was not written because the write was refused.
+
+- 2026-12-10T08:53:16Z claude-code: Implemented, ready for check: The merge of main (render queue, 4a7f718) into /Users/andre/coding/apps/podcasts-wt/batch is resolved in src/podcasts/cli.py and left uncommitted, not aborted. After the merge, tests/test_batch_render.py, test_jobs.py, test_render_plan.py, test_engines.py and test_machine_interface.py pass (101 passed). The only follow-up edit was in my own test, tests/test_batch_render.py, which is modified but not staged.
+
+- 2026-12-10T08:54:35Z claude-code: gate 1ff2303: 279 passed, 6 skipped in 70.08s (over budget by pre-existing TestPublishMachine); go test+vet ok
+
+- 2026-12-10T08:57:11Z claude-code: gate e7c02a1 (1ff2303 + main b66a74b, clean merge): 281 passed, 6 skipped in 65.92s; go test+vet ok
