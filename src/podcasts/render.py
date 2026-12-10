@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import time
 from dataclasses import dataclass
@@ -27,7 +28,8 @@ def _write_atomic(path: Path, data: bytes | str) -> None:
 
 
 def render_chunks(lesson: Lesson, p: Plan, steps: list[Step], ref_wav: Path, cache: Path, tmp_dir: Path, log,
-                  on_retry=None, on_done=None, on_start=None) -> dict[str, Path]:
+                  on_retry=None, on_done=None, on_start=None, stats: dict | None = None,
+                  max_batch: int | None = None, retries: int | None = None) -> dict[str, Path]:
     """Produce the planned chunks of one lesson (or reuse the cache) in rounds.
 
     The missing chunks are sorted by text length and synthesized in batches of up to `tts.max_batch`. Every try
@@ -37,13 +39,16 @@ def render_chunks(lesson: Lesson, p: Plan, steps: list[Step], ref_wav: Path, cac
     per distinct chunk when it is final; `on_retry(step, attempt, wer)` each time a try misses and another follows;
     `on_start(step)` just before a chunk's first try. With `max_batch` 1 nothing is batched, so chunks go one after
     the other in plan order, each through all its tries, exactly as a single-chunk render always did.
+
+    `max_batch` and `retries` override the configured values (bench). A `stats` dict, if given, accumulates
+    `synth_s` and `check_s` (seconds), `audio_s` (seconds of audio made), `cap_hits` and `wers` (one per try).
     """
     chk = lesson.config.get("check", {})
     tts = lesson.config["tts"]
     stt_model = chk.get("stt_model", DEFAULT_STT)
     max_wer = float(chk.get("max_wer", 0.12))
-    retries = int(chk.get("retries", 2))
-    max_batch = max(1, int(tts.get("max_batch", 1)))
+    retries = int(chk.get("retries", 2)) if retries is None else retries
+    max_batch = max(1, int(tts.get("max_batch", 1)) if max_batch is None else max_batch)
     out: dict[str, Path] = {}
     pending: list[Step] = []
     seen: set[str] = set()
@@ -92,6 +97,8 @@ def render_chunks(lesson: Lesson, p: Plan, steps: list[Step], ref_wav: Path, cac
                 if len(got) != len(batch):
                     raise RuntimeError(f"engine returned {len(got)} results for {len(batch)} texts")
                 took = time.time() - t0
+                if stats is not None:
+                    stats["synth_s"] = stats.get("synth_s", 0.0) + took
                 for step, res in zip(batch, got):
                     key, text = step.key, step.text
                     audio, sr, hit_cap = res.audio, res.sample_rate, res.hit_cap
@@ -100,8 +107,14 @@ def render_chunks(lesson: Lesson, p: Plan, steps: list[Step], ref_wav: Path, cac
                     cand = tmp_dir / f"{key}.try{attempt}.wav"
                     clean = not ends_voiced(audio, sr)  # judged on the raw output: trimming would hide a cut-off
                     write_wav(cand, finish_chunk(audio, sr), sr)
+                    t1 = time.time()
                     heard = transcribe(cand, stt_model) if max_wer < 1 else text
                     wer = word_error_rate(text, heard)
+                    if stats is not None:
+                        stats["check_s"] = stats.get("check_s", 0.0) + time.time() - t1
+                        stats["audio_s"] = stats.get("audio_s", 0.0) + len(audio) / sr
+                        stats["cap_hits"] = stats.get("cap_hits", 0) + bool(hit_cap)
+                        stats.setdefault("wers", []).append(wer)
                     log(f"  chunk {key[:6]} try {attempt + 1}: {len(audio) / sr:4.1f}s audio in {took:4.1f}s"
                         + (f" (batch of {len(batch)})" if len(batch) > 1 else "") + f", WER {wer:.2f}"
                         + ("" if clean else ", ends cut off") + (", hit the token cap" if hit_cap else ""))
@@ -309,6 +322,69 @@ def preview_voice(root: Path, voice: str, text: str | None = None) -> Path:
         release()
     write_wav(out, finish_chunk(got[0].audio, got[0].sample_rate), got[0].sample_rate)
     return out
+
+
+BENCH_SIZES = (1, 2, 4, 8)
+BENCH_CHUNKS = 24
+
+
+def _peak_memory_mb() -> float:
+    """Peak resident memory of this process so far, in MB (it never goes down within a process)."""
+    import resource
+    import sys
+
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return peak / (1024 * 1024 if sys.platform == "darwin" else 1024)  # bytes on macOS, KB on Linux
+
+
+def bench_lesson(lesson: Lesson, on_row=lambda row: None, sizes=BENCH_SIZES, peak_memory=_peak_memory_mb) -> list[dict]:
+    """Synthesize the first chunks of a lesson at each batch size, checked like a render, and measure.
+
+    Takes the render lock without queueing (RuntimeError while a render runs). Every setting writes its chunks
+    into its own folder under cache/tmp/bench, never the chunk cache, and the folder is removed afterwards. One
+    try per chunk, no retries. Each row: max_batch, chunks, audio_s, synth_s, check_s, audio_per_s (seconds of
+    audio per second of synthesis), peak_mb (peak of the process so far: later settings can only add),
+    cap_hits and mean_wer;
+    `on_row(row)` is called as each setting finishes.
+    """
+    from .jobs import RenderBusy, release, try_acquire
+
+    try:
+        p = plan(lesson)
+    except FormatError as e:
+        raise RuntimeError(str(e)) from e
+    try:
+        try_acquire([f"bench {lesson.key}"])
+    except RenderBusy as e:
+        raise RuntimeError(f"a render is running ({', '.join(e.lessons) or '?'}); bench needs the TTS model, "
+                           "try it when the render has finished") from e
+    work = lesson.root / "cache" / "tmp" / "bench"
+    try:
+        shutil.rmtree(work, ignore_errors=True)
+        work.mkdir(parents=True)
+        ref_wav = work / "ref.wav"
+        ref_wav.write_bytes(p.ref_bytes)
+        steps = p.chunks[:BENCH_CHUNKS]
+        rows = []
+        for size in sizes:
+            run = work / f"b{size}"
+            (run / "tmp").mkdir(parents=True)
+            stats: dict = {}
+            render_chunks(lesson, p, steps, ref_wav, run / "chunks", run / "tmp", lambda m: None,
+                          stats=stats, max_batch=size, retries=0)
+            wers = stats.get("wers") or [0.0]
+            synth = stats.get("synth_s", 0.0)
+            row = {"max_batch": size, "chunks": len({s.key for s in steps}), "audio_s": stats.get("audio_s", 0.0),
+                   "synth_s": synth, "check_s": stats.get("check_s", 0.0),
+                   "audio_per_s": stats.get("audio_s", 0.0) / synth if synth > 0 else 0.0,
+                   "peak_mb": peak_memory(), "cap_hits": stats.get("cap_hits", 0), "mean_wer": sum(wers) / len(wers)}
+            rows.append(row)
+            on_row(row)
+            shutil.rmtree(run, ignore_errors=True)
+        return rows
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+        release()
 
 
 def _encode(wav: Path, out: Path, chapters, total: float, p: Plan) -> None:

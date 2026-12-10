@@ -559,5 +559,28 @@ def preview(voice: str,
     print(wav.resolve())
 
 
+@app.command()
+@_clean_errors
+def bench(lesson: Annotated[Path, typer.Argument(help="Lesson .md file whose first chunks are synthesized")]):
+    """Measure tts.max_batch on this machine: the lesson's first 24 chunks at batch sizes 1, 2, 4 and 8.
+
+    Runs real TTS and Whisper, writes only to cache/tmp, and refuses while a render runs.
+    """
+    from .render import bench_lesson
+
+    try:
+        les = Lesson.load(lesson)
+        with _stdout_to_stderr() as out:  # model loading prints to stdout; the table goes to the real stdout
+            print(f"{'batch':>5} {'chunks':>6} {'audio/s':>8} {'synth s':>8} {'check s':>8} {'peak MB':>8} "
+                  f"{'cap hits':>8} {'mean WER':>8}", file=out, flush=True)
+            bench_lesson(les, on_row=lambda r: print(
+                f"{r['max_batch']:>5} {r['chunks']:>6} {r['audio_per_s']:>8.2f} {r['synth_s']:>8.1f} "
+                f"{r['check_s']:>8.1f} {r['peak_mb']:>8.0f} {r['cap_hits']:>8} {r['mean_wer']:>8.3f}",
+                file=out, flush=True))
+    except (RuntimeError, FormatError) as e:
+        typer.secho(f"error: {e}", fg="red", err=True)
+        raise typer.Exit(1)
+
+
 if __name__ == "__main__":
     app()

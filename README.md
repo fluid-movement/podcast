@@ -31,6 +31,7 @@ podcast check lessons/elasticsearch     # validate frontmatter, scripts, voices
 podcast render lessons/elasticsearch    # write missing scripts, render, skip what's done
 podcast script <file>                   # write missing scripts and those whose notes changed
 podcast script <file> --force           # rewrite a script anyway (hand edits kept as .prev)
+podcast bench lessons/x/01-a.md         # measure tts.max_batch on this machine
 podcast voice add <name> <clip.wav>     # save a reference voice (cut at a sentence end)
 just tui                                # terminal UI over all of the above
 ```
@@ -39,6 +40,26 @@ Or ask Claude Code, started in this repo, to plan a series: the project's `podca
 plan and lesson notes, validates them and starts the render.
 
 Rendering is cached per paragraph: edit a sentence in a script and only that paragraph is re-rendered.
+
+### Choosing `tts.max_batch`
+
+`tts.max_batch` (default 1) is how many chunks of one lesson the TTS model synthesizes at once. The best value
+depends on your machine, so measure it: `podcast bench lessons/<series>/<lesson>.md` renders that lesson's first 24
+chunks at batch sizes 1, 2, 4 and 8, each chunk once and Whisper-checked like a render. It runs real TTS, so run it
+yourself, when nothing renders: it takes the render lock and refuses at once, without waiting, while a render runs.
+Its audio goes to `cache/tmp/bench` and is deleted; the chunk cache is never touched.
+
+One row per batch size:
+
+- `audio/s`: seconds of audio per second of synthesis (higher is faster);
+- `synth s` and `check s`: time spent synthesizing and in the Whisper check;
+- `peak MB`: peak memory of the process so far, so it can only grow from row to row;
+- `cap hits`: chunks that stopped at the token cap (a render would retry them);
+- `mean WER`: mean word error rate of the checked chunks.
+
+Pick the size where `audio/s` stops growing, with memory you can spare and a `mean WER` and `cap hits` no worse than
+at size 1, then set it for the project with `podcast set lessons/x/01-a.md tts.max_batch=4 --project` (or edit `tts.max_batch` in
+`podcast.yaml`; 1 to 64).
 
 ## Publish to your phone
 
