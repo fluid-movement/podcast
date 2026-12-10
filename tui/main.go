@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -566,12 +565,6 @@ func (m model) voicesKey(s string) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// slugOf is the lesson name the CLI uses in jobs: the notes file name without extension.
-func slugOf(notes string) string {
-	base := filepath.Base(notes)
-	return strings.TrimSuffix(base, filepath.Ext(base))
-}
-
 // requestCancel cancels the running render right away when this session started it, else asks first.
 func (m model) requestCancel(j Job) (tea.Model, tea.Cmd) {
 	if !j.Running() {
@@ -731,7 +724,7 @@ func (m model) listView() string {
 			probs = fmt.Sprintf("  [%d problem(s)]", n)
 		}
 		badge := ""
-		if bd, ok := badges[slugOf(l.Notes)]; ok {
+		if bd, ok := badges[l.ID]; ok {
 			badge = "  [" + bd + "]"
 		}
 		text := clip(fmt.Sprintf("%-15s %s", l.State, orDash(l.Title)), m.width-2-len(probs)-len(badge))

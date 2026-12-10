@@ -16,6 +16,7 @@ import (
 
 // Lesson is one entry of `podcast status --json`.
 type Lesson struct {
+	ID       string   `json:"id"` // frontmatter id: how jobs and the render log name a lesson
 	Notes    string   `json:"notes"`
 	Script   *string  `json:"script"`
 	Audio    *string  `json:"audio"`

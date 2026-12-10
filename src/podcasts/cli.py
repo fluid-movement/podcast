@@ -282,14 +282,15 @@ def render(paths: Paths = None,
     if not os.environ.get("PODCAST_RENDER_INLINE") and os.getsid(0) != os.getpid():
         raise typer.Exit(_render_in_own_session())
 
-    from .jobs import RenderBusy, RenderLog, acquire, release
+    from .jobs import RenderBusy, RenderLog, acquire, empty_tmp, release
 
     try:
-        acquire([lesson.slug for lesson in todo])
+        acquire([lesson.key for lesson in todo])
     except RenderBusy as e:
         typer.secho(f"error: {e}", fg="red", err=True)
         raise typer.Exit(1)
-    job = RenderLog(todo[0].root, [lesson.slug for lesson in todo])
+    empty_tmp(todo[0].root)  # holding the lock: nothing else writes there, leftovers are from a dead render
+    job = RenderLog(todo[0].root, [lesson.key for lesson in todo])
 
     def on_term(signum, frame):  # `podcast cancel` sends SIGTERM
         job.log("cancelled")
@@ -329,7 +330,7 @@ def render(paths: Paths = None,
                 try:
                     if not lesson.script_path.exists():
                         generate_script(lesson, log=log)
-                        emit("script_written", lesson=lesson.slug)
+                        emit("script_written", lesson=lesson.key)
                     elif lesson_status(lesson)["state"] == "script-outdated":
                         log("note: notes changed since the script was written (podcast script --force to rewrite)")
                     problems = check_lesson(lesson)
@@ -340,7 +341,7 @@ def render(paths: Paths = None,
                 except Exception as e:  # keep going with the other lessons
                     failed += 1
                     job.log(f"[{lesson.slug}] failed: {e}")
-                    emit("error", lesson=lesson.slug, message=str(e))
+                    emit("error", lesson=lesson.key, message=str(e))
                     print(f"[{lesson.slug}] failed: {e}", file=sys.stderr, flush=True)
         state = "failed" if failed else "done"
     finally:

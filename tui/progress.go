@@ -13,6 +13,7 @@ type Event struct {
 	Total        int     `json:"total"`
 	TotalChunks  int     `json:"total_chunks"`
 	Index        int     `json:"index"`
+	Committed    int     `json:"committed"` // chunks of the lesson in the cache; progress, unlike Index
 	Cached       bool    `json:"cached"`
 	SecondsAudio float64 `json:"seconds_audio"`
 	Attempt      int     `json:"attempt"`
@@ -55,7 +56,9 @@ func (p *Progress) Apply(e Event, now time.Time) {
 		if e.Total > 0 {
 			p.Total = e.Total
 		}
-		p.Done = e.Index
+		if e.Committed > p.Done {
+			p.Done = e.Committed
+		}
 		if !e.Cached {
 			if p.computed == 0 {
 				p.firstWork = p.lastEnd

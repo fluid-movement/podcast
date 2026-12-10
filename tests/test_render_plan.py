@@ -401,3 +401,40 @@ def test_a_written_chunk_starts_and_ends_near_zero(project, monkeypatch):
     lines, seeds, out, meta = _first_chunk(project, monkeypatch, [(tone(), 0.0)])
     samples, _ = render_mod.read_wav(out)
     assert abs(samples[0]) < 0.003 and abs(samples[-1]) < 0.003
+
+
+def test_assemble_is_in_plan_order_whatever_order_the_chunks_were_committed(project):
+    import random
+
+    from podcasts.audio import write_wav
+
+    p = plan(_lesson(project))
+    cache = chunk_cache_dir(project)
+    sr = 8000
+    keys = list(dict.fromkeys(s.key for s in p.chunks))
+    amp = {k: 0.1 * (i + 1) for i, k in enumerate(keys)}
+    length = {k: 1000 * (i + 1) for i, k in enumerate(keys)}  # every chunk has its own length and level
+    order = keys[:]
+    random.Random(3).shuffle(order)
+    assert order != keys
+    for k in order:  # committed out of plan order
+        write_wav(cache / f"{k}.wav", np.full(length[k], amp[k], dtype=np.float32), sr)
+
+    asm = render_mod.assemble(p, cache)
+
+    expect, starts, t = [], [], 0.0
+    for s in p.steps:
+        if s.kind == "chapter":
+            starts.append((s.title, t))
+        elif s.kind == "pause":
+            expect.append(np.zeros(int(sr * s.seconds), dtype=np.float32))
+            t += s.seconds
+        else:
+            expect.append(np.full(length[s.key], amp[s.key], dtype=np.float32))
+            t += length[s.key] / sr
+    assert asm.sr == sr and [c[0] for c in asm.chapters] == [c[0] for c in starts]
+    assert [c[1] for c in asm.chapters] == pytest.approx([c[1] for c in starts])
+    assert asm.chapters[1][1] > asm.chapters[0][1] + 1.6  # the second chapter starts after pauses too
+    assert asm.total == pytest.approx(t)
+    np.testing.assert_allclose(asm.samples, np.concatenate(expect), atol=1e-3)
+    assert render_mod.assemble(p, cache).chapters == asm.chapters  # pure: same inputs, same result

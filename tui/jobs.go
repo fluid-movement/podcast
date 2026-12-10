@@ -70,7 +70,7 @@ func (j Job) Badge() string {
 	return s
 }
 
-// lessonBadges maps a lesson slug (notes file name without extension) to its live badge.
+// lessonBadges maps a lesson id (frontmatter id, as in `podcast jobs`) to its live badge.
 // The lesson being rendered shows its progress; the others in the same render show "waiting".
 func lessonBadges(jobs []Job) map[string]string {
 	out := map[string]string{}
