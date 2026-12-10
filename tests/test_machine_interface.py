@@ -177,7 +177,7 @@ def test_render_progress_error_event(project, monkeypatch, fake_engine):
     res = runner.invoke(app, ["render", str(lesson), "--progress-json"])
     assert res.exit_code == 1
     ev = _events(res.stdout)
-    assert ev[-1]["event"] == "error" and ev[-1]["lesson"] == "01-a" and "fix these first" in ev[-1]["message"]
+    assert ev[-1]["event"] == "error" and ev[-1]["lesson"] == "s-01-a" and "fix these first" in ev[-1]["message"]
 
 
 def test_set_preserves_comments(project):

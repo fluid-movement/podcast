@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import subprocess
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -92,14 +93,54 @@ def render_chunk(lesson: Lesson, p: Plan, step: Step, ref_wav: Path, cache: Path
     return out
 
 
+@dataclass
+class Assembly:
+    samples: np.ndarray
+    sr: int
+    chapters: list[tuple[str, float]]  # (title, start second), in script order
+    total: float                       # seconds
+
+
+def assemble(p: Plan, cache: Path) -> Assembly:
+    """The episode from the plan and the chunk cache, purely: the same plan and chunks give the same samples
+    and chapter starts, whatever order the chunks were produced in. Every speech chunk must be cached."""
+    sr = None
+    pieces: list[tuple[str, object]] = []
+    for step in p.steps:
+        if step.kind == "speech":
+            samples, chunk_sr = read_wav(cache / f"{step.key}.wav")
+            sr = sr or chunk_sr
+            pieces.append(("speech", samples))
+        elif step.kind == "pause":
+            pieces.append(("pause", step.seconds))
+        else:
+            pieces.append(("chapter", step.title))
+    sr = sr or 24000
+    out: list[np.ndarray] = []
+    chapters: list[tuple[str, float]] = []
+    elapsed = 0.0
+    for kind, v in pieces:
+        if kind == "chapter":
+            chapters.append((v, elapsed))
+            continue
+        arr = v if kind == "speech" else np.zeros(int(sr * v), dtype=np.float32)
+        out.append(arr)
+        elapsed += v if kind == "pause" else len(arr) / sr
+    return Assembly(np.concatenate(out) if out else np.zeros(0, dtype=np.float32), sr, chapters, elapsed)
+
+
 def render_lesson(lesson: Lesson, log=print, emit=None) -> Path:
-    """Render a lesson by executing its plan. `emit(event, **fields)` receives progress events for front ends."""
+    """Render a lesson by executing its plan. `emit(event, **fields)` receives progress events for front ends.
+
+    Events name the lesson by its frontmatter id. A `chunk` event carries `index` (the chunk's position) and
+    `committed` (how many chunks of this lesson are in the cache now): progress is the latter.
+    """
     emit = emit or (lambda event, **fields: None)
     try:
         p = plan(lesson)  # computed once, here: an edit during the render leaves the lesson outdated
     except FormatError as e:
         raise RuntimeError(str(e)) from e
-    audio_cfg = lesson.config.get("audio") or {}
+    lid = lesson.key
     cache = chunk_cache_dir(lesson.root)
     tmp_dir = lesson.root / "cache" / "tmp"
     tmp_dir.mkdir(parents=True, exist_ok=True)
@@ -109,44 +150,33 @@ def render_lesson(lesson: Lesson, log=print, emit=None) -> Path:
 
     speech = p.chunks
     log(f"{sum(s.kind == 'chapter' for s in p.steps)} sections, {len(speech)} chunks")
-    emit("lesson_start", lesson=lesson.slug, total_chunks=len(speech))
-    sr = None
-    pieces: list[np.ndarray] = []
-    chapters: list[tuple[str, float]] = []
-    pause = lambda s: np.zeros(int((sr or 24000) * s), dtype=np.float32)  # noqa: E731
-    elapsed = 0.0
-    done = 0
+    emit("lesson_start", lesson=lid, total_chunks=len(speech))
     section = ""
+    committed = 0
     try:
         for step in p.steps:
             if step.kind == "chapter":
                 section = step.title
-                chapters.append((step.title, elapsed))
-            elif step.kind == "pause":
-                pieces.append(pause(step.seconds))
-                elapsed += step.seconds
-            else:
-                done += 1
-                log(f"chunk {done}/{len(speech)} [{section}]")
+            elif step.kind == "speech":
+                index = committed + 1  # position: chunks are rendered in plan order today
+                log(f"chunk {index}/{len(speech)} [{section}]")
                 info: dict = {}
                 wav = render_chunk(lesson, p, step, ref_wav, cache, tmp_dir, log, info,
-                                   on_retry=lambda attempt, wer, n=done: emit(
-                                       "retry", lesson=lesson.slug, index=n, attempt=attempt, wer=round(wer, 3)))
+                                   on_retry=lambda attempt, wer, n=index: emit(
+                                       "retry", lesson=lid, index=n, attempt=attempt, wer=round(wer, 3)))
+                committed += 1
                 samples, chunk_sr = read_wav(wav)
-                emit("chunk", lesson=lesson.slug, index=done, total=len(speech), cached=info["cached"],
-                     section=section, seconds_audio=round(len(samples) / chunk_sr, 2))
-                if sr is None:
-                    sr = chunk_sr
-                pieces.append(samples)
-                elapsed += len(samples) / sr
+                emit("chunk", lesson=lid, index=index, committed=committed, total=len(speech),
+                     cached=info["cached"], section=section, seconds_audio=round(len(samples) / chunk_sr, 2))
 
+        asm = assemble(p, cache)
         full = tmp_dir / f"{lesson.key}.{p.plan12}.full.wav"
-        write_wav(full, np.concatenate(pieces), sr or 24000)
-        emit("encoding", lesson=lesson.slug)
+        write_wav(full, asm.samples, asm.sr)
+        emit("encoding", lesson=lid)
         out = audio_path(lesson, p)
         out.parent.mkdir(parents=True, exist_ok=True)
         tmp_mp3 = tmp_dir / f"{lesson.key}.{p.plan12}.mp3"  # another directory: never matches episodes/<key>.*.mp3
-        _encode(full, tmp_mp3, chapters, elapsed, p)
+        _encode(full, tmp_mp3, asm.chapters, asm.total, p)
         tmp_mp3.replace(out)
         for old in episode_files(lesson):
             if old != out:
@@ -154,9 +184,9 @@ def render_lesson(lesson: Lesson, log=print, emit=None) -> Path:
         full.unlink(missing_ok=True)
     finally:
         ref_wav.unlink(missing_ok=True)
-    log(f"{elapsed / 60:.1f} min of audio")
-    emit("lesson_done", lesson=lesson.slug, audio=str(out.relative_to(lesson.root)),
-         minutes=round(elapsed / 60, 2))
+    log(f"{asm.total / 60:.1f} min of audio")
+    emit("lesson_done", lesson=lid, audio=str(out.relative_to(lesson.root)),
+         minutes=round(asm.total / 60, 2))
     return out
 
 

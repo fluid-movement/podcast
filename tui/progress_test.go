@@ -6,8 +6,8 @@ import (
 )
 
 func TestParseEvent(t *testing.T) {
-	e, ok := ParseEvent(`{"event":"chunk","lesson":"a","index":2,"total":4,"cached":false,"seconds_audio":3.5}`)
-	if !ok || e.Event != "chunk" || e.Index != 2 || e.Total != 4 || e.SecondsAudio != 3.5 {
+	e, ok := ParseEvent(`{"event":"chunk","lesson":"a","index":2,"committed":1,"total":4,"cached":false,"seconds_audio":3.5}`)
+	if !ok || e.Event != "chunk" || e.Index != 2 || e.Committed != 1 || e.Total != 4 || e.SecondsAudio != 3.5 {
 		t.Fatalf("bad parse: %+v %v", e, ok)
 	}
 	if _, ok := ParseEvent("chunk 1/4 [Intro]"); ok {
@@ -28,9 +28,9 @@ func TestProgressMath(t *testing.T) {
 	if _, ok := p.ETA(); ok {
 		t.Fatal("no ETA before work")
 	}
-	p.Apply(Event{Event: "chunk", Index: 1, Total: 4, Cached: true}, t0.Add(time.Second))
-	p.Apply(Event{Event: "chunk", Index: 2, Total: 4}, t0.Add(11*time.Second)) // 10s of work
-	p.Apply(Event{Event: "chunk", Index: 3, Total: 4}, t0.Add(31*time.Second)) // 20s of work
+	p.Apply(Event{Event: "chunk", Index: 1, Committed: 1, Total: 4, Cached: true}, t0.Add(time.Second))
+	p.Apply(Event{Event: "chunk", Index: 2, Committed: 2, Total: 4}, t0.Add(11*time.Second)) // 10s of work
+	p.Apply(Event{Event: "chunk", Index: 3, Committed: 3, Total: 4}, t0.Add(31*time.Second)) // 20s of work
 	if p.Fraction() != 0.75 {
 		t.Fatalf("fraction %v", p.Fraction())
 	}
@@ -45,5 +45,17 @@ func TestProgressMath(t *testing.T) {
 	p.Apply(Event{Event: "error", Message: "boom"}, t0)
 	if p.Label() != "error" {
 		t.Fatal("error label")
+	}
+}
+
+// Done follows the committed count: a chunk finishing at a lower position never moves it back.
+func TestProgressDoneIsCommittedCount(t *testing.T) {
+	t0 := time.Unix(1000, 0)
+	var p Progress
+	p.Apply(Event{Event: "lesson_start", Lesson: "a", TotalChunks: 4}, t0)
+	p.Apply(Event{Event: "chunk", Index: 3, Committed: 1, Total: 4}, t0.Add(time.Second))
+	p.Apply(Event{Event: "chunk", Index: 1, Committed: 2, Total: 4}, t0.Add(2*time.Second))
+	if p.Done != 2 {
+		t.Fatalf("done %d", p.Done)
 	}
 }

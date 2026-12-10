@@ -10,7 +10,7 @@ import (
 
 // Shaped like `podcast jobs --json` output: at most one render, the running one or the last.
 const sampleJobs = `[
- {"id":"20260101-100000","pid":4242,"lessons":["01-a","02-b"],"lesson":"01-a","done":23,"total":47,
+ {"id":"20260101-100000","pid":4242,"lessons":["s-01-a","s-02-b"],"lesson":"s-01-a","done":23,"total":47,
   "section":"Intro","started":"2026-01-01T10:00:00+00:00","updated":"2026-01-01T10:01:00+00:00",
   "state":"running","lessons_done":0,"error":null,"eta_seconds":360,"log":"/x/render.log","log_tail":["l1","l2"]}
 ]`
@@ -22,8 +22,8 @@ func sampleModel(t *testing.T) (model, []Job) {
 	}
 	m := newModel(&Runner{Argv: []string{"true"}})
 	m.width, m.height = 100, 30
-	m.lessons = []Lesson{{Notes: "lessons/s/01-a.md", Title: "A", Series: "S", State: "needs-audio"},
-		{Notes: "lessons/s/02-b.md", Title: "B", Series: "S", State: "needs-audio"}}
+	m.lessons = []Lesson{{ID: "s-01-a", Notes: "lessons/s/01-a.md", Title: "A", Series: "S", State: "needs-audio"},
+		{ID: "s-02-b", Notes: "lessons/s/02-b.md", Title: "B", Series: "S", State: "needs-audio"}}
 	mm, _ := m.Update(jobsMsg{jobs: jobs})
 	return mm.(model), jobs
 }
@@ -54,7 +54,7 @@ func TestRenderPanel(t *testing.T) {
 	m, _ := sampleModel(t)
 	m.mode = modeJob
 	v := m.View()
-	for _, want := range []string{"01-a: 23/47", "[Intro]", "l2", "x cancel"} {
+	for _, want := range []string{"s-01-a: 23/47", "[Intro]", "l2", "x cancel"} {
 		if !strings.Contains(v, want) {
 			t.Fatalf("panel lacks %q:\n%s", want, v)
 		}
@@ -79,7 +79,7 @@ func TestParseJobsAndRunner(t *testing.T) {
 		t.Fatalf("jobs: %+v %v", jobs, err)
 	}
 	b := lessonBadges(jobs)
-	if b["01-a"] != "rendering 23/47 ~6m" || b["02-b"] != "waiting" || b["03-c"] != "" {
+	if b["s-01-a"] != "rendering 23/47 ~6m" || b["s-02-b"] != "waiting" || b["s-03-c"] != "" {
 		t.Fatalf("badges: %v", b)
 	}
 	if err := r.Cancel(); err != nil {
@@ -88,5 +88,28 @@ func TestParseJobsAndRunner(t *testing.T) {
 	jobs[0].State = "done"
 	if len(lessonBadges(jobs)) != 0 {
 		t.Fatal("a finished render has no badges")
+	}
+}
+
+// Two lessons with the same file name in different series are told apart by their id.
+func TestBadgesTellSameFileNamesApart(t *testing.T) {
+	m := newModel(&Runner{Argv: []string{"true"}})
+	m.width, m.height = 100, 30
+	m.lessons = []Lesson{{ID: "s-01-a", Notes: "lessons/s/01-a.md", Title: "FirstSeries", Series: "S", State: "needs-audio"},
+		{ID: "t-01-a", Notes: "lessons/t/01-a.md", Title: "SecondSeries", Series: "T", State: "needs-audio"}}
+	jobs := []Job{{State: "running", Lessons: []string{"s-01-a", "t-01-a"}, Lesson: "t-01-a", Done: 2, Total: 9}}
+	b := lessonBadges(jobs)
+	if b["t-01-a"] != "rendering 2/9" || b["s-01-a"] != "waiting" {
+		t.Fatalf("badges: %v", b)
+	}
+	mm, _ := m.Update(jobsMsg{jobs: jobs})
+	lines := strings.Split(mm.(model).listView(), "\n")
+	for _, l := range lines {
+		if strings.Contains(l, "FirstSeries") && !strings.Contains(l, "[waiting]") {
+			t.Fatalf("first lesson should wait: %q", l)
+		}
+		if strings.Contains(l, "SecondSeries") && !strings.Contains(l, "[rendering 2/9]") {
+			t.Fatalf("second lesson should render: %q", l)
+		}
 	}
 }

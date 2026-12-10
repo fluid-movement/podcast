@@ -9,6 +9,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import shutil
 import signal
 import time
 from pathlib import Path
@@ -139,8 +140,8 @@ def current_job(root: Path) -> dict | None:
     Numbers come from the render's own log, so edits made while it runs do not change them.
     """
     load_config(root)  # a broken project is an error here as everywhere
+    held = holder()  # the lock before the log: a render ends by writing render_end, then releasing the lock
     events = _read_log(root)
-    held = holder()
     if not events and held is None:
         return None
     start = next((e for e in events if e["event"] == "render_start"), {})
@@ -148,17 +149,24 @@ def current_job(root: Path) -> dict | None:
          "pid": (held or start).get("pid"), "state": "running", "lessons": (held or start).get("lessons") or [],
          "lesson": None, "done": 0, "total": 0, "section": None, "started": _iso(start["t"]) if start else None,
          "updated": _iso(events[-1]["t"]) if events else None, "lessons_done": 0, "error": None}
-    live = seconds = 0.0
-    last = start.get("t", 0.0)
+    live = 0  # committed non-cached chunks of the active lesson
+    mark = work_start = last_work = 0.0  # time of the last lesson_start/chunk; start of work; last computed chunk
     end = None
     for e in events:
         ev, t = e["event"], e["t"]
         if ev == "lesson_start":
             r.update(lesson=e["lesson"], total=e["total_chunks"], done=0, section=None)
+            live, mark = 0, t
         elif ev == "chunk":
-            r.update(lesson=e["lesson"], done=e["index"], total=e["total"], section=e.get("section", r["section"]))
+            # done counts committed chunks; the position `index` is not progress when chunks finish out of order
+            committed = e["committed"] if "committed" in e else r["done"] + 1
+            r.update(lesson=e["lesson"], done=max(r["done"], committed), total=e["total"],
+                     section=e.get("section", r["section"]))
             if not e.get("cached"):
-                live, seconds = live + 1, seconds + (t - last)
+                if live == 0:
+                    work_start = mark
+                live, last_work = live + 1, t
+            mark = t
         elif ev == "encoding":
             r["section"] = "encoding"
         elif ev == "lesson_done":
@@ -167,15 +175,28 @@ def current_job(root: Path) -> dict | None:
             r["error"] = f"{e.get('lesson')}: {e.get('message')}"
         elif ev == "render_end":
             end = e["state"]
-        last = t
     if held is None:  # not running: how it ended, or that it died without saying
         r["state"] = end or "failed"
         if end is None:
             r["error"] = r["error"] or "process died without finishing"
-    r["eta_seconds"] = round((r["total"] - r["done"]) * seconds / live) if r["state"] == "running" and live else None
+    # ETA: wall-clock seconds per committed non-cached chunk (checks and retries included) times chunks left
+    rate = (last_work - work_start) / live if live else None
+    r["eta_seconds"] = round((r["total"] - r["done"]) * rate) if r["state"] == "running" and live else None
     r["log"] = str(log_path(root))
     r["log_tail"] = [e["message"] for e in events if e["event"] == "log"][-LOG_TAIL:]
     return r
+
+
+def empty_tmp(root: Path) -> None:
+    """Remove everything in cache/tmp: only the lock holder writes there, so what is left is from a dead render."""
+    tmp = root / "cache" / "tmp"
+    if not tmp.is_dir():
+        return
+    for f in tmp.iterdir():
+        if f.is_dir() and not f.is_symlink():
+            shutil.rmtree(f, ignore_errors=True)
+        else:
+            f.unlink(missing_ok=True)
 
 
 def cancel_render(wait: float = 10.0) -> bool:
