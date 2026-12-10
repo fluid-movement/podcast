@@ -69,7 +69,6 @@ type (
 		known string   // id of the render listed before this one started
 		err   error
 	}
-	busyMsg    struct{ lessons string }
 	publishMsg struct {
 		res *PublishResult
 		err error
@@ -179,13 +178,10 @@ func (m model) doPreview(voice string) tea.Cmd {
 	}
 }
 
-// startRender starts a detached render unless one is already running (the CLI refuses a second anyway).
+// startRender starts a detached render; if one is running, the new one waits in line (the CLI queues it).
 func (m model) startRender(title string, args ...string) tea.Cmd {
 	return func() tea.Msg {
 		jobs, err := m.run.Jobs()
-		if j, ok := runningJob(jobs); err == nil && ok {
-			return busyMsg{lessons: strings.Join(j.Lessons, ", ")}
-		}
 		known := ""
 		if len(jobs) > 0 {
 			known = jobs[0].ID
@@ -347,9 +343,6 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			m.say("played "+msg.voice, false)
 		}
-	case busyMsg:
-		m.mode, m.pend = modeJob, nil
-		m.say("render running: "+msg.lessons, false)
 	case startedMsg:
 		if msg.err != nil {
 			m.say("start failed: "+msg.err.Error(), true)
@@ -567,7 +560,7 @@ func (m model) voicesKey(s string) (tea.Model, tea.Cmd) {
 
 // requestCancel cancels the running render right away when this session started it, else asks first.
 func (m model) requestCancel(j Job) (tea.Model, tea.Cmd) {
-	if !j.Running() {
+	if !j.Running() && !j.Waiting() {
 		m.say("no render is running", false)
 		return m, nil
 	}
@@ -589,6 +582,9 @@ func (m model) jobKey(s string, k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "x":
 		if j, ok := runningJob(m.jobs); ok {
 			return m.requestCancel(j)
+		}
+		if w := waitingJobs(m.jobs); len(w) > 0 {
+			return m.requestCancel(w[0])
 		}
 	}
 	return m, nil
@@ -875,9 +871,12 @@ func (m model) attachView() string {
 	for _, l := range j.LogTail {
 		body = append(body, clip(l, m.width))
 	}
+	for _, w := range waitingJobs(m.jobs) {
+		body = append(body, warnSt.Render(clip("waiting: "+strings.Join(w.Lessons, ", "), m.width)))
+	}
 	foot := "x cancel  esc back (render keeps running)  q quit"
 	switch {
-	case j.Running():
+	case j.Running() || j.Waiting():
 	case j.Error != "":
 		foot = errSt.Render(clip(j.State+": "+j.Error, m.width)) + "  esc back  q quit"
 	default:
@@ -888,7 +887,11 @@ func (m model) attachView() string {
 
 func (m model) jobView() string {
 	if _, running := runningJob(m.jobs); m.pend != nil && !running {
-		return titleSt.Render(clip(m.pend.title, m.width)) + "\n\n" + dimSt.Render("starting ...  esc back (the render keeps running)")
+		state := "starting ..."
+		if len(waitingJobs(m.jobs)) > 0 {
+			state = "waiting in line ..."
+		}
+		return titleSt.Render(clip(m.pend.title, m.width)) + "\n\n" + dimSt.Render(state+"  esc back (the render keeps running)")
 	}
 	return m.attachView()
 }

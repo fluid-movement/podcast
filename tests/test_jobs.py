@@ -95,16 +95,62 @@ def test_no_render_no_job(project):
     assert res.exit_code == 0 and json.loads(res.stdout) == []
 
 
-def test_second_render_is_refused_naming_the_running_lessons(project):
-    a, b = _lesson(project, "01-a"), _lesson(project, "02-b")
-    proc = _spawn(project, a, "0.3")
-    job = _running()
-    again = _run(project, "render", str(b))
-    assert again.returncode == 1 and "render running: s-01-a" in again.stderr
-    assert (project / "cache" / "render.log").read_text().count("render_start") == 1  # the refused one wrote nothing
-    assert _job()["pid"] == job["pid"]
-    os.killpg(job["pid"], signal.SIGKILL)
-    proc.wait(timeout=10)
+def _queued(n):
+    return _wait(lambda: len(jobs_mod.waiters()) == n and jobs_mod.waiters(), 20)
+
+
+def _mp3_times(project):
+    return {p.name.split(".")[0]: p.stat().st_mtime_ns for p in project.rglob("*.mp3")}
+
+
+def test_queued_renders_run_in_start_order_and_a_killed_waiter_does_not_block(project):
+    b, c, d = (_lesson(project, n) for n in ("02-b", "03-c", "04-d"))
+    jobs_mod.acquire(["s-hold"])  # this process is "the running render" while the others line up
+    pb = _spawn(project, b, args=["--progress-json"])
+    _queued(1)
+    pd = _spawn(project, d)  # queued between b and c, then killed
+    _queued(2)
+    pc = _spawn(project, c)
+    ws = _queued(3)
+    rows = [r for r in json.loads(runner.invoke(app, ["jobs", "--json"]).stdout) if r["state"] == "waiting"]
+    assert [r["lessons"] for r in rows] == [["s-02-b"], ["s-04-d"], ["s-03-c"]]
+    os.kill(ws[1]["pid"], signal.SIGKILL)  # the waiter of d dies without cleaning up
+    pd.wait(timeout=10)
+    assert [r["lessons"] for r in jobs_mod.waiting_jobs()] == [["s-02-b"], ["s-03-c"]]
+    jobs_mod.release()
+    out_b = pb.communicate(timeout=60)
+    assert pc.wait(timeout=60) == 0 and pb.returncode == 0
+    assert '"event": "queued"' in out_b[0] and "waiting for the running render" in out_b[1]
+    times = _mp3_times(project)
+    assert times["s-02-b"] < times["s-03-c"] and "s-04-d" not in times
+    assert jobs_mod.waiters() == [] and jobs_mod.holder() is None
+
+
+def test_cancel_stops_the_waiters_and_then_the_running_render(project):
+    a, b, c = (_lesson(project, n) for n in ("01-a", "02-b", "03-c"))
+    procs = [_spawn(project, a, "3")]
+    run = _wait(jobs_mod.holder)
+    procs.append(_spawn(project, b))
+    _queued(1)
+    procs.append(_spawn(project, c))
+    pids = [run["pid"]] + [w["pid"] for w in _queued(2)]
+    res = runner.invoke(app, ["cancel"])
+    assert res.exit_code == 0 and "cancelled" in res.stdout
+    for p in procs:
+        p.wait(timeout=10)
+    _wait(lambda: not any(_alive(pid) for pid in pids), 5)
+    assert jobs_mod.holder() is None and list(jobs_mod.queue_dir().glob("*")) == []
+    assert not _mp3_times(project)
+
+
+def test_a_waiting_render_exits_with_the_outcome_of_its_own_lessons(project):
+    b = _lesson(project, "02-b")
+    b.write_text(b.read_text().replace("title:", "bogus: 1\ntitle:", 1))  # check refuses it
+    jobs_mod.acquire(["s-hold"])
+    pb = _spawn(project, b)
+    _queued(1)
+    jobs_mod.release()
+    assert pb.wait(timeout=60) == 1 and "unknown frontmatter keys" in pb.stderr.read()
 
 
 def test_kill_9_releases_the_lock_keeps_chunks_and_restart_synthesizes_the_rest(project):

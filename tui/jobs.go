@@ -5,11 +5,11 @@ import (
 	"fmt"
 )
 
-// Job is the render `podcast jobs --json` reports: the running one, else the last one.
+// Job is a render `podcast jobs --json` reports: the running one (or the last one) and the waiting ones.
 type Job struct {
 	ID         string   `json:"id"`
 	PID        int      `json:"pid"`
-	State      string   `json:"state"` // running, done, failed, cancelled
+	State      string   `json:"state"` // running, waiting, done, failed, cancelled
 	Lessons    []string `json:"lessons"`
 	Lesson     string   `json:"lesson"`
 	Done       int      `json:"done"`
@@ -23,6 +23,7 @@ type Job struct {
 }
 
 func (j Job) Running() bool { return j.State == "running" }
+func (j Job) Waiting() bool { return j.State == "waiting" }
 
 // Jobs runs `podcast jobs --json` (newest first).
 func (r *Runner) Jobs() ([]Job, error) {
@@ -34,13 +35,13 @@ func (r *Runner) Jobs() ([]Job, error) {
 	return j, json.Unmarshal(out, &j)
 }
 
-// Cancel runs `podcast cancel`: it stops the one render of this machine, whoever started it.
+// Cancel runs `podcast cancel`: it stops every waiting render and then the running one, whoever started them.
 func (r *Runner) Cancel() error {
 	_, err := r.output("cancel")
 	return err
 }
 
-// runningJob is the render holding the machine's render lock, if any (`podcast jobs` lists at most one).
+// runningJob is the render holding the machine's render lock, if any (`podcast jobs` lists at most one running).
 func runningJob(jobs []Job) (Job, bool) {
 	for _, j := range jobs {
 		if j.Running() {
@@ -48,6 +49,17 @@ func runningJob(jobs []Job) (Job, bool) {
 		}
 	}
 	return Job{}, false
+}
+
+// waitingJobs are the renders queued behind the running one, oldest first.
+func waitingJobs(jobs []Job) []Job {
+	var out []Job
+	for _, j := range jobs {
+		if j.Waiting() {
+			out = append(out, j)
+		}
+	}
+	return out
 }
 
 // fmtETA renders seconds as "~45s" or "~6m".
@@ -79,6 +91,13 @@ func lessonBadges(jobs []Job) map[string]string {
 			if l == j.Lesson {
 				out[l] = j.Badge()
 			} else {
+				out[l] = "waiting"
+			}
+		}
+	}
+	for _, w := range waitingJobs(jobs) {
+		for _, l := range w.Lessons {
+			if _, ok := out[l]; !ok {
 				out[l] = "waiting"
 			}
 		}

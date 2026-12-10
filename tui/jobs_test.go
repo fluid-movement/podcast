@@ -113,3 +113,53 @@ func TestBadgesTellSameFileNamesApart(t *testing.T) {
 		}
 	}
 }
+
+// A render started while another runs is not refused: it starts, shows as waiting, and is followed once it runs.
+func TestRenderStartsWhileAnotherRunsAndWaits(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "podcast.yaml"), nil, 0o644)
+	script := filepath.Join(dir, "fake.sh")
+	body := "#!/bin/sh\ncase \"$1\" in\njobs) cat <<'EOF'\n" + sampleJobs + "\nEOF\n;;\nrender) echo started > " +
+		filepath.Join(dir, "started") + " ;;\nesac\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PODCAST_CMD", script)
+	r, err := NewRunner(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, _ := sampleModel(t)
+	m.run = r
+	msg := m.startRender("Render B", "lessons/s/02-b.md")()
+	sm, ok := msg.(startedMsg)
+	if !ok || sm.err != nil || sm.known != "20260101-100000" {
+		t.Fatalf("a running render must not stop a new one from starting: %#v", msg)
+	}
+	sm.d.Wait()
+	if _, err := os.Stat(filepath.Join(dir, "started")); err != nil {
+		t.Fatal("the render was not started")
+	}
+	mm, _ := m.Update(sm)
+	m = mm.(model)
+	if m.mode != modeJob || m.pend == nil {
+		t.Fatal("the TUI should show the new render")
+	}
+	// the CLI reports the new render as waiting behind the running one
+	waiting := []Job{{ID: "20260101-100000", State: "running", Lessons: []string{"s-01-a"}, Lesson: "s-01-a", Done: 1, Total: 5},
+		{ID: "queued-1-2", PID: 7, State: "waiting", Lessons: []string{"s-02-b"}}}
+	mm, _ = m.Update(jobsMsg{jobs: waiting})
+	m = mm.(model)
+	if b := lessonBadges(waiting); b["s-02-b"] != "waiting" || b["s-01-a"] != "rendering 1/5" {
+		t.Fatalf("badges: %v", b)
+	}
+	if v := m.View(); !strings.Contains(v, "waiting: s-02-b") || m.own != "" {
+		t.Fatalf("panel should list the waiting lesson:\n%s", v)
+	}
+	// when it begins, it is followed
+	running := []Job{{ID: "20260101-110000", State: "running", Lessons: []string{"s-02-b"}, Lesson: "s-02-b"}}
+	mm, _ = m.Update(jobsMsg{jobs: running})
+	if m = mm.(model); m.own != "20260101-110000" || m.pend != nil {
+		t.Fatalf("not following the new render: own=%q", m.own)
+	}
+}
