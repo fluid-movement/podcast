@@ -11,6 +11,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from .engines import engine_for
 from .project import FormatError, Lesson, apply_pronunciations, parse_script, sha
 
 DEFAULT_TEMPERATURE = 0.8
@@ -31,7 +32,7 @@ class Step:
 @dataclass
 class Plan:
     steps: list[Step]
-    model: str
+    engine_identity: str
     ref_bytes: bytes     # the voice wav, read once; synthesis uses these bytes, never the live file
     ref_text: str
     temperature: float
@@ -71,9 +72,9 @@ def episodes_dir(lesson: Lesson) -> Path:
 CHUNK_PROCESSING = "2"
 
 
-def chunk_key(model: str, ref_bytes: bytes, ref_text: str, text: str, temperature: float, seed: int,
+def chunk_key(engine_identity: str, ref_bytes: bytes, ref_text: str, text: str, temperature: float, seed: int,
               language: str) -> str:
-    return sha(model, ref_bytes, ref_text, text, str(temperature), str(seed), language, CHUNK_PROCESSING)
+    return sha(engine_identity, ref_bytes, ref_text, text, str(temperature), str(seed), language, CHUNK_PROCESSING)
 
 
 def plan(lesson: Lesson) -> Plan:
@@ -93,7 +94,7 @@ def plan(lesson: Lesson) -> Plan:
         ref_text = txt.read_text().strip()
     except OSError as e:
         raise FormatError(f"voice '{voice}' missing: need voices/{voice}.wav and voices/{voice}.txt ({e})") from e
-    model = tts["model"]
+    identity = engine_for(tts).identity()  # EngineUnavailable (a FormatError) when the model is not downloaded
     temperature = float(tts.get("temperature", DEFAULT_TEMPERATURE))
     seed = int(tts.get("seed", DEFAULT_SEED))
     language = cfg.get("language", DEFAULT_LANGUAGE)
@@ -113,14 +114,14 @@ def plan(lesson: Lesson) -> Plan:
                 continue
             text = apply_pronunciations(seg.text, table)
             steps.append(Step("speech", text=text,
-                              key=chunk_key(model, ref_bytes, ref_text, text, temperature, seed, language)))
+                              key=chunk_key(identity, ref_bytes, ref_text, text, temperature, seed, language)))
             if gi != len(sec.segments) - 1:
                 steps.append(Step("pause", seconds=paragraph_pause if seg.paragraph_end else sentence_pause))
     loudness = float(audio.get("loudness", -16))
     bitrate = str(audio.get("bitrate", "128k"))
     body = [[s.kind, s.title, s.seconds, s.key] for s in steps]
     plan_hash = sha(json.dumps({"steps": body, "loudness": loudness, "bitrate": bitrate}))
-    return Plan(steps, model, ref_bytes, ref_text, temperature, seed, language, loudness, bitrate, plan_hash)
+    return Plan(steps, identity, ref_bytes, ref_text, temperature, seed, language, loudness, bitrate, plan_hash)
 
 
 def audio_path(lesson: Lesson, p: Plan) -> Path:

@@ -102,14 +102,14 @@ def test_voice_list_json(project):
     assert json.loads(res.stdout) == [{"name": "v1", "seconds": 2.0, "transcript": "Reference text."}]
 
 
-def test_preview_caches(project, monkeypatch):
+def test_preview_caches(project, monkeypatch, fake_engine):
     calls = []
 
-    def fake_synth(model_id, text, ref_wav, ref_text, temperature, seed, language):
+    def fake_synth(text, ref_wav, ref_text, temperature, seed, language):
         calls.append(text)
         return tone(24000), 24000
 
-    monkeypatch.setattr(render_mod, "_synth", fake_synth)
+    fake_engine.behavior = fake_synth
     r1 = runner.invoke(app, ["preview", "v1", "--text", "Hello there."])
     assert r1.exit_code == 0, r1.output
     path = Path(r1.stdout.strip())
@@ -123,17 +123,17 @@ def test_preview_caches(project, monkeypatch):
     assert len(calls) == 2
 
 
-def _mock_models(monkeypatch, heard_first_wrong: bool = False):
+def _mock_models(monkeypatch, fake_engine, heard_first_wrong: bool = False):
     attempts = {"n": 0}
 
-    def fake_synth(model_id, text, ref_wav, ref_text, temperature, seed, language):
+    def fake_synth(text, ref_wav, ref_text, temperature, seed, language):
         return tone(12000), 24000
 
     def fake_transcribe(path, model_id=None):
         attempts["n"] += 1
         return "garbage" if heard_first_wrong and attempts["n"] == 1 else "First chunk of speech."
 
-    monkeypatch.setattr(render_mod, "_synth", fake_synth)
+    fake_engine.behavior = fake_synth
     monkeypatch.setattr(render_mod, "transcribe", fake_transcribe)
     monkeypatch.setattr(render_mod, "word_error_rate", lambda expected, heard: 0.0 if heard != "garbage" else 1.0)
     monkeypatch.setattr(render_mod, "_encode", lambda wav, out, *a, **k: (out.parent.mkdir(parents=True, exist_ok=True),
@@ -146,10 +146,10 @@ def _events(stdout: str) -> list[dict]:
     return [json.loads(ln) for ln in lines]  # every stdout line must be JSON
 
 
-def test_render_progress_events(project, monkeypatch):
+def test_render_progress_events(project, monkeypatch, fake_engine):
     lesson = project / "lessons" / "s" / "01-a.md"
     lesson.with_name("01-a.script.md").write_text(SCRIPT)
-    _mock_models(monkeypatch, heard_first_wrong=True)
+    _mock_models(monkeypatch, fake_engine, heard_first_wrong=True)
     res = runner.invoke(app, ["render", str(lesson), "--progress-json"])
     assert res.exit_code == 0, res.stderr
     ev = _events(res.stdout)
@@ -170,10 +170,10 @@ def test_render_progress_events(project, monkeypatch):
     assert all(e["cached"] for e in _events(res.stdout) if e["event"] == "chunk")
 
 
-def test_render_progress_error_event(project, monkeypatch):
+def test_render_progress_error_event(project, monkeypatch, fake_engine):
     lesson = project / "lessons" / "s" / "01-a.md"
     lesson.with_name("01-a.script.md").write_text("## One\n\n- a list item\n")
-    _mock_models(monkeypatch)
+    _mock_models(monkeypatch, fake_engine)
     res = runner.invoke(app, ["render", str(lesson), "--progress-json"])
     assert res.exit_code == 1
     ev = _events(res.stdout)

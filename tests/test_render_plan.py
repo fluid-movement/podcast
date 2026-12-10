@@ -158,18 +158,18 @@ def test_plan_is_pure(project):
 # ---------- rendering against the plan ----------
 
 class FakeTTS:
-    def __init__(self, monkeypatch, real_encode: bool = False):
+    def __init__(self, monkeypatch, fake_engine, real_encode: bool = False):
         self.texts: list[str] = []
         self.ref_bytes: list[bytes] = []
         self.on_call = None
         self.encoded_to: list[Path] = []
-        monkeypatch.setattr(render_mod, "_synth", self.synth)
+        fake_engine.behavior = self.synth
         monkeypatch.setattr(render_mod, "transcribe", lambda path, model_id=None: "x")
         monkeypatch.setattr(render_mod, "word_error_rate", lambda a, b: 0.0)
         if not real_encode:
             monkeypatch.setattr(render_mod, "_encode", self.encode)
 
-    def synth(self, model_id, text, ref_wav, ref_text, temperature, seed, language):
+    def synth(self, text, ref_wav, ref_text, temperature, seed, language):
         self.texts.append(text)
         self.ref_bytes.append(Path(ref_wav).read_bytes())
         if self.on_call:
@@ -185,8 +185,8 @@ def _render(root: Path) -> Path:
     return render_mod.render_lesson(_lesson(root), log=lambda m: None)
 
 
-def test_render_twice_synthesizes_nothing_the_second_time(project, monkeypatch):
-    tts = FakeTTS(monkeypatch)
+def test_render_twice_synthesizes_nothing_the_second_time(project, monkeypatch, fake_engine):
+    tts = FakeTTS(monkeypatch, fake_engine)
     first = _render(project)
     n = len(plan(_lesson(project)).chunks)
     assert len(tts.texts) == n and first == audio_path(_lesson(project), plan(_lesson(project)))
@@ -196,8 +196,8 @@ def test_render_twice_synthesizes_nothing_the_second_time(project, monkeypatch):
     assert tts.texts == []
 
 
-def test_editing_one_paragraph_synthesizes_only_its_chunks(project, monkeypatch):
-    tts = FakeTTS(monkeypatch)
+def test_editing_one_paragraph_synthesizes_only_its_chunks(project, monkeypatch, fake_engine):
+    tts = FakeTTS(monkeypatch, fake_engine)
     _render(project)
     tts.texts.clear()
     _edit_script(project, "Second paragraph of speech.", "A changed paragraph of speech.")
@@ -209,8 +209,8 @@ def test_editing_one_paragraph_synthesizes_only_its_chunks(project, monkeypatch)
     assert len(tts.texts) == 1
 
 
-def test_script_frontmatter_edit_neither_resynthesizes_nor_outdates(project, monkeypatch):
-    tts = FakeTTS(monkeypatch)
+def test_script_frontmatter_edit_neither_resynthesizes_nor_outdates(project, monkeypatch, fake_engine):
+    tts = FakeTTS(monkeypatch, fake_engine)
     _render(project)
     tts.texts.clear()
     FEED_ONLY_CHANGES["script frontmatter"](project)
@@ -219,7 +219,7 @@ def test_script_frontmatter_edit_neither_resynthesizes_nor_outdates(project, mon
     assert tts.texts == []
 
 
-def test_status_json_reports_the_work_a_render_would_do(project, monkeypatch):
+def test_status_json_reports_the_work_a_render_would_do(project, monkeypatch, fake_engine):
     def status():
         res = runner.invoke(app, ["status", "--json"])
         assert res.exit_code == 0, res.output
@@ -228,7 +228,7 @@ def test_status_json_reports_the_work_a_render_would_do(project, monkeypatch):
     n = len(plan(_lesson(project)).chunks)
     row = status()
     assert row["state"] == "needs-audio" and row["chunks_to_synthesize"] == n and row["reencode_only"] is False
-    FakeTTS(monkeypatch)
+    FakeTTS(monkeypatch, fake_engine)
     _render(project)
     row = status()
     assert row["state"] == "done" and row["chunks_to_synthesize"] is None and row["reencode_only"] is None
@@ -242,8 +242,8 @@ def test_status_json_reports_the_work_a_render_would_do(project, monkeypatch):
     assert "1 chunks to synthesize" in text
 
 
-def test_status_uses_the_render_plan_chunk_keys(project, monkeypatch):
-    FakeTTS(monkeypatch)
+def test_status_uses_the_render_plan_chunk_keys(project, monkeypatch, fake_engine):
+    FakeTTS(monkeypatch, fake_engine)
     _render(project)
     keys = {s.key for s in plan(_lesson(project)).chunks}
     assert {f.stem for f in chunk_cache_dir(project).glob("*.wav")} == keys
@@ -252,8 +252,8 @@ def test_status_uses_the_render_plan_chunk_keys(project, monkeypatch):
     assert set(meta) == {"text", "wer", "clean_end"}
 
 
-def test_edit_during_render_leaves_lesson_outdated(project, monkeypatch):
-    tts = FakeTTS(monkeypatch)
+def test_edit_during_render_leaves_lesson_outdated(project, monkeypatch, fake_engine):
+    tts = FakeTTS(monkeypatch, fake_engine)
     tts.on_call = lambda n: _edit_script(project, "Hello there.", "Hello again.") if n == 1 else None
     start = plan(_lesson(project))
     out = _render(project)
@@ -261,8 +261,8 @@ def test_edit_during_render_leaves_lesson_outdated(project, monkeypatch):
     assert lesson_status(_lesson(project))["state"] == "audio-outdated"
 
 
-def test_voice_swap_during_render_stores_no_chunk_under_the_other_wav(project, monkeypatch):
-    tts = FakeTTS(monkeypatch)
+def test_voice_swap_during_render_stores_no_chunk_under_the_other_wav(project, monkeypatch, fake_engine):
+    tts = FakeTTS(monkeypatch, fake_engine)
     wav = project / "voices" / "v1.wav"
     original = wav.read_bytes()
     start = plan(_lesson(project))
@@ -273,8 +273,8 @@ def test_voice_swap_during_render_stores_no_chunk_under_the_other_wav(project, m
     assert lesson_status(_lesson(project))["state"] == "audio-outdated"
 
 
-def test_chunks_are_never_rewritten_and_leave_no_temp_files(project, monkeypatch):
-    FakeTTS(monkeypatch)
+def test_chunks_are_never_rewritten_and_leave_no_temp_files(project, monkeypatch, fake_engine):
+    FakeTTS(monkeypatch, fake_engine)
     _render(project)
     cache = chunk_cache_dir(project)
     snap = {f.name: (f.read_bytes(), f.stat().st_mtime_ns) for f in cache.iterdir()}
@@ -284,8 +284,8 @@ def test_chunks_are_never_rewritten_and_leave_no_temp_files(project, monkeypatch
     assert {f.name: (f.read_bytes(), f.stat().st_mtime_ns) for f in cache.iterdir()} == snap
 
 
-def test_failed_synthesis_leaves_no_partial_chunk(project, monkeypatch):
-    tts = FakeTTS(monkeypatch)
+def test_failed_synthesis_leaves_no_partial_chunk(project, monkeypatch, fake_engine):
+    tts = FakeTTS(monkeypatch, fake_engine)
 
     def boom(n):
         if n == 2:
@@ -299,8 +299,8 @@ def test_failed_synthesis_leaves_no_partial_chunk(project, monkeypatch):
     assert episode_files(_lesson(project)) == []
 
 
-def test_other_mp3s_deleted_only_after_a_successful_encode(project, monkeypatch):
-    tts = FakeTTS(monkeypatch)
+def test_other_mp3s_deleted_only_after_a_successful_encode(project, monkeypatch, fake_engine):
+    tts = FakeTTS(monkeypatch, fake_engine)
     lesson = _lesson(project)
     episodes = project / "episodes"
     episodes.mkdir()
@@ -324,10 +324,10 @@ def test_other_mp3s_deleted_only_after_a_successful_encode(project, monkeypatch)
     assert not (project / "build").exists()
 
 
-def test_mp3_has_chapters_and_no_id3_text_tags(project, monkeypatch):
+def test_mp3_has_chapters_and_no_id3_text_tags(project, monkeypatch, fake_engine):
     if not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
         pytest.skip("ffmpeg/ffprobe not installed")
-    FakeTTS(monkeypatch, real_encode=True)
+    FakeTTS(monkeypatch, fake_engine, real_encode=True)
     out = _render(project)
     info = json.loads(subprocess.run(
         ["ffprobe", "-v", "error", "-show_chapters", "-show_format", "-of", "json", str(out)],
@@ -343,18 +343,18 @@ def _cut_off():
     return np.sin(np.arange(12000) / 20).astype(np.float32) * 0.3  # stops while still voiced
 
 
-def _first_chunk(project, monkeypatch, outcomes):
+def _first_chunk(project, monkeypatch, fake_engine, outcomes):
     """Render the first chunk; `outcomes[i]` = (raw audio, wer) for try i. Returns (log, seeds, wav, json)."""
-    tts = FakeTTS(monkeypatch)
+    tts = FakeTTS(monkeypatch, fake_engine)
     seeds, wers = [], []
 
-    def synth(model_id, text, ref_wav, ref_text, temperature, seed, language):
+    def synth(text, ref_wav, ref_text, temperature, seed, language):
         seeds.append(seed)
         audio, wer = outcomes[len(seeds) - 1]
         wers.append(wer)
         return audio, 24000
 
-    monkeypatch.setattr(render_mod, "_synth", synth)
+    fake_engine.behavior = synth
     monkeypatch.setattr(render_mod, "word_error_rate", lambda a, b: wers[-1])
     lesson = _lesson(project)
     p = plan(lesson)
@@ -370,34 +370,34 @@ def _first_chunk(project, monkeypatch, outcomes):
     return lines, seeds, out, json.loads(out.with_suffix(".json").read_text())
 
 
-def test_a_cut_off_ending_is_retried_with_the_next_seed(project, monkeypatch):
-    lines, seeds, out, meta = _first_chunk(project, monkeypatch, [(_cut_off(), 0.0), (tone(), 0.0)])
+def test_a_cut_off_ending_is_retried_with_the_next_seed(project, monkeypatch, fake_engine):
+    lines, seeds, out, meta = _first_chunk(project, monkeypatch, fake_engine, [(_cut_off(), 0.0), (tone(), 0.0)])
     assert len(seeds) == 2 and seeds[1] == seeds[0] + 1
     assert meta["clean_end"] is True
 
 
-def test_all_tries_cut_off_keeps_a_try_and_logs_it(project, monkeypatch):
-    lines, seeds, out, meta = _first_chunk(project, monkeypatch, [(_cut_off(), 0.0)] * 3)
+def test_all_tries_cut_off_keeps_a_try_and_logs_it(project, monkeypatch, fake_engine):
+    lines, seeds, out, meta = _first_chunk(project, monkeypatch, fake_engine, [(_cut_off(), 0.0)] * 3)
     assert len(seeds) == 3 and meta["clean_end"] is False
     assert any("cut off" in line and "keeping the best" in line for line in lines)
     samples, _ = render_mod.read_wav(out)
     assert abs(samples[-1]) < 0.003  # the fade still applies
 
 
-def test_best_try_prefers_a_clean_ending_among_tries_that_meet_wer(project, monkeypatch):
+def test_best_try_prefers_a_clean_ending_among_tries_that_meet_wer(project, monkeypatch, fake_engine):
     # try 0 over the WER limit but clean; try 1 meets WER but cut off; try 2 meets WER, cut off, lower WER
     lines, seeds, out, meta = _first_chunk(
-        project, monkeypatch, [(tone(), 0.5), (_cut_off(), 0.1), (_cut_off(), 0.02)])
+        project, monkeypatch, fake_engine, [(tone(), 0.5), (_cut_off(), 0.1), (_cut_off(), 0.02)])
     assert meta["wer"] == 0.02 and meta["clean_end"] is False
 
 
-def test_best_try_is_the_lowest_wer_when_none_meets_it(project, monkeypatch):
+def test_best_try_is_the_lowest_wer_when_none_meets_it(project, monkeypatch, fake_engine):
     lines, seeds, out, meta = _first_chunk(
-        project, monkeypatch, [(tone(), 0.9), (_cut_off(), 0.4), (tone(), 0.6)])
+        project, monkeypatch, fake_engine, [(tone(), 0.9), (_cut_off(), 0.4), (tone(), 0.6)])
     assert meta["wer"] == 0.4
 
 
-def test_a_written_chunk_starts_and_ends_near_zero(project, monkeypatch):
-    lines, seeds, out, meta = _first_chunk(project, monkeypatch, [(tone(), 0.0)])
+def test_a_written_chunk_starts_and_ends_near_zero(project, monkeypatch, fake_engine):
+    lines, seeds, out, meta = _first_chunk(project, monkeypatch, fake_engine, [(tone(), 0.0)])
     samples, _ = render_mod.read_wav(out)
     assert abs(samples[0]) < 0.003 and abs(samples[-1]) < 0.003

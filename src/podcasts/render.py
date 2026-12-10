@@ -5,37 +5,18 @@ from __future__ import annotations
 import json
 import subprocess
 import time
-from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
 
 from .audio import ends_voiced, finish_chunk, read_wav, write_wav
-from .plan import CHUNK_PROCESSING, Plan, Step, audio_path, chunk_cache_dir, episode_files, plan
-from .project import FormatError, Lesson, sha
+from .engines import Settings, Voice, engine_for
+from .plan import Plan, Step, audio_path, chunk_cache_dir, chunk_key, episode_files, plan
+from .project import FormatError, Lesson
 from .stt import DEFAULT_STT, transcribe, word_error_rate
 
 
-@lru_cache(maxsize=1)
-def _tts(model_id: str):
-    from mlx_audio.tts.utils import load_model
-
-    return load_model(model_id)
-
-
-def _synth(model_id: str, text: str, ref_wav: Path, ref_text: str, temperature: float, seed: int,
-           language: str):
-    import mlx.core as mx
-
-    mx.random.seed(seed)
-    parts, sr = [], 24000
-    for res in _tts(model_id).generate(text=text, ref_audio=str(ref_wav), ref_text=ref_text,
-                                       temperature=temperature, lang_code=language, verbose=False):
-        parts.append(np.array(res.audio, dtype=np.float32))
-        sr = res.sample_rate
-    if not parts:
-        raise RuntimeError("TTS returned no audio")
-    return np.concatenate(parts), sr
+CAP_RAISE = 2  # a try that hit the engine's token cap is retried with the cap this many times higher
 
 
 def _write_atomic(path: Path, data: bytes | str) -> None:
@@ -63,10 +44,18 @@ def render_chunk(lesson: Lesson, p: Plan, step: Step, ref_wav: Path, cache: Path
     stt_model = chk.get("stt_model", DEFAULT_STT)
     max_wer = float(chk.get("max_wer", 0.12))
     retries = int(chk.get("retries", 2))
+    engine = engine_for(lesson.config["tts"])
+    voice = Voice(ref_wav, p.ref_text)
     best: tuple[tuple, float, bool, Path] | None = None
+    cap_factor = 1
     for attempt in range(retries + 1):
         t0 = time.time()
-        audio, sr = _synth(p.model, text, ref_wav, p.ref_text, p.temperature, p.seed + attempt, p.language)
+        got = engine.synthesize([text], voice, Settings(p.temperature, p.seed + attempt, p.language, cap_factor))
+        if len(got) != 1:
+            raise RuntimeError(f"engine returned {len(got)} results for 1 text")
+        audio, sr, hit_cap = got[0].audio, got[0].sample_rate, got[0].hit_cap
+        if not len(audio):
+            raise RuntimeError("TTS returned no audio")
         cand = tmp_dir / f"{key}.try{attempt}.wav"
         clean = not ends_voiced(audio, sr)  # judged on the raw output: trimming would hide a cut-off
         write_wav(cand, finish_chunk(audio, sr), sr)
@@ -74,11 +63,15 @@ def render_chunk(lesson: Lesson, p: Plan, step: Step, ref_wav: Path, cache: Path
         wer = word_error_rate(text, heard)
         log(f"  chunk {key[:6]} try {attempt + 1}: {len(audio) / sr:4.1f}s audio in {time.time() - t0:4.1f}s, "
             f"WER {wer:.2f}"
-            + ("" if clean else ", ends cut off"))
+            + ("" if clean else ", ends cut off") + (", hit the token cap" if hit_cap else ""))
         over = wer > max_wer
-        rank = (over, False if over else not clean, wer)  # meets WER + clean end, then meets WER, then lowest WER
+        clean = clean and not hit_cap  # a take stopped at the token cap is cut off, whatever its last samples are
+        # no cap hit + meets WER + clean end, then meets WER, then lowest WER
+        rank = (hit_cap, over, False if over else not clean, wer)
         if best is None or rank < best[0]:
             best = (rank, wer, clean, cand)
+        if hit_cap:
+            cap_factor *= CAP_RAISE  # the retry gets a higher cap
         if not over and clean:
             break
         if over:
@@ -182,16 +175,25 @@ def preview_voice(root: Path, voice: str, text: str | None = None) -> Path:
         raise RuntimeError(f"voice '{voice}' missing: need voices/{voice}.wav and voices/{voice}.txt")
     ref_text = ref_txt.read_text().strip()
     text = text or PREVIEW_TEXT
-    model_id = tts["model"]
+    engine = engine_for(tts)
     temperature, seed = float(tts.get("temperature", 0.8)), int(tts.get("seed", 7))
     language = cfg.get("language", "English")
-    key = sha(model_id, ref_wav.read_bytes(), ref_text, text, str(temperature), str(seed), language,
-              CHUNK_PROCESSING)
+    key = chunk_key(engine.identity(), ref_wav.read_bytes(), ref_text, text, temperature, seed, language)
     out = root / cfg.get("build_dir", "build") / "previews" / f"{voice}-{key[:12]}.wav"
     if out.exists():
         return out
-    audio, sr = _synth(model_id, text, ref_wav, ref_text, temperature, seed, language)
-    write_wav(out, finish_chunk(audio, sr), sr)
+    from .jobs import RenderBusy, acquire, release
+
+    try:
+        acquire([f"preview {voice}"])  # one model per machine: a running render keeps it
+    except RenderBusy as e:
+        raise RuntimeError(f"a render is running ({', '.join(e.lessons) or '?'}); the TTS model is in use, "
+                           "try the preview when it has finished") from e
+    try:
+        got = engine.synthesize([text], Voice(ref_wav, ref_text), Settings(temperature, seed, language))
+    finally:
+        release()
+    write_wav(out, finish_chunk(got[0].audio, got[0].sample_rate), got[0].sample_rate)
     return out
 
 

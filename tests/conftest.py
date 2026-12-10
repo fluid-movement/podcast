@@ -1,4 +1,10 @@
+import os
+import sys
+
 import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from engine_helpers import FakeEngine  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -22,3 +28,16 @@ def no_hub_ping(monkeypatch):
     def refuse(feed_url):
         raise AssertionError(f"test tried to notify the WebSub hub for {feed_url}")
     monkeypatch.setattr(publish, "notify_hub", refuse)
+
+
+@pytest.fixture(autouse=True)
+def fake_engine(monkeypatch):
+    """The default engine (qwen3-mlx) is a fake in every test: no model files, no TTS."""
+    from podcasts import engines
+
+    eng = FakeEngine()
+    def factory(tts):
+        eng.model = tts["model"]
+        return eng
+    monkeypatch.setitem(engines.ENGINES, engines.DEFAULT_ENGINE, factory)
+    return eng

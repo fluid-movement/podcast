@@ -498,6 +498,23 @@ def voice_list(as_json: Annotated[bool, typer.Option("--json")] = False):
         print(f"{name:<24} {secs:5.1f}s" + ("" if ok else "   (missing transcript .txt)"))
 
 
+@app.command("download-model")
+@_clean_errors
+def download_model():
+    """Download the TTS model once; after that the model loads offline and `check` and `status` can key chunks."""
+    from .engines import engine_for
+
+    root = find_root(Path.cwd())
+    try:
+        engine = engine_for(load_config(root).tts)
+        with _stdout_to_stderr():
+            engine.download()
+        print(engine.identity().splitlines()[0] + ": ready")
+    except (RuntimeError, FormatError) as e:
+        typer.secho(f"error: {e}", fg="red", err=True)
+        raise typer.Exit(1)
+
+
 @app.command()
 @_clean_errors
 def preview(voice: str,

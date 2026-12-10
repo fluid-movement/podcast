@@ -407,6 +407,12 @@ def check_lesson(lesson: Lesson) -> list[str]:
     if not (vdir / f"{voice}.wav").exists() or not (vdir / f"{voice}.txt").exists():
         problems.append(f"voice '{voice}' missing: need voices/{voice}.wav and voices/{voice}.txt "
                         f"(create with `podcast voice add`)")
+    from .engines import EngineUnavailable, engine_for
+
+    try:
+        engine_for(lesson.config["tts"]).identity()
+    except EngineUnavailable as e:
+        problems.append(f"tts engine: {e}")
     if lesson.script_path.exists():
         _, sp = parse_script(lesson.script_path.read_text(), lesson.config["tts"].get("max_chunk_chars", 450))
         problems += [f"{lesson.script_path.name}: {p}" for p in sp]

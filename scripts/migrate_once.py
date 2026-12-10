@@ -27,6 +27,7 @@ from pathlib import Path
 
 import yaml
 
+from podcasts.engines import engine_for
 from podcasts.plan import audio_path, chunk_cache_dir, chunk_key, episode_files, episodes_dir, plan
 from podcasts.project import (ID_RE, FormatError, Lesson, _slug, find_lessons, find_root, sha, split_frontmatter)
 
@@ -171,6 +172,7 @@ def chunk_moves(lesson: Lesson, old_dir: Path) -> list[ChunkMove]:
     except OSError:
         ref_bytes = ref_text = None
     cache = chunk_cache_dir(lesson.root)
+    identity = engine_for(tts).identity()  # the plan's key input: copied chunks must land where plan() looks
     for f in sorted(old_dir.glob("*.wav")):
         if ".try" in f.name:
             continue
@@ -186,7 +188,7 @@ def chunk_moves(lesson: Lesson, old_dir: Path) -> list[ChunkMove]:
         if legacy_chunk_key(tts["model"], ref_bytes, ref_text, text, tts) != f.stem:
             out.append(ChunkMove(f, "", "skip", "made with other settings than the current ones"))
             continue
-        key = chunk_key(tts["model"], ref_bytes, ref_text, text, float(tts.get("temperature", 0.8)),
+        key = chunk_key(identity, ref_bytes, ref_text, text, float(tts.get("temperature", 0.8)),
                         int(tts.get("seed", 7)), cfg.get("language", "English"))
         out.append(ChunkMove(f, key, "present" if (cache / f"{key}.wav").exists() else "copy"))
     return out

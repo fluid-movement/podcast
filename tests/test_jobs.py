@@ -72,9 +72,9 @@ def _alive(pid):
     return True
 
 
-def test_render_writes_jsonl_log_and_reports_done(project, monkeypatch):
+def test_render_writes_jsonl_log_and_reports_done(project, monkeypatch, fake_engine):
     lesson = _lesson(project)
-    _mock_models(monkeypatch)
+    _mock_models(monkeypatch, fake_engine)
     assert runner.invoke(app, ["render", str(lesson), "--force"]).exit_code == 0
     lines = (project / "cache" / "render.log").read_text().splitlines()
     events = [json.loads(ln) for ln in lines]
