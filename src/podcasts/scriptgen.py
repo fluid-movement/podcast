@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+from pathlib import Path
 
 import yaml
 
@@ -69,9 +70,16 @@ def generate_script(lesson: Lesson, log=print, force: bool = False) -> str:
              "writer": lesson.script_writer}
     text = "---\n" + yaml.safe_dump(front, sort_keys=False) + "---\n\n" + body + "\n"
     if path.exists():
-        path.with_name(path.name + ".prev").write_text(path.read_text())
-    path.write_text(text)
+        _write_atomic(path.with_name(path.name + ".prev"), path.read_text())
+    _write_atomic(path, text)
     return text
+
+
+def _write_atomic(path: Path, text: str) -> None:
+    """Temp file, then rename: a crash mid-write leaves no partial file under the real name."""
+    tmp = path.with_name(path.name + ".tmp")  # not *.script.md: nothing plans from it
+    tmp.write_text(text)
+    tmp.replace(path)
 
 
 def _strip_fences(s: str) -> str:

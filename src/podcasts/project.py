@@ -337,6 +337,7 @@ NUMERIC_SETTINGS = [
     ("tts.temperature", float, 0.01, 2.0),
     ("tts.seed", int, 0, None),
     ("tts.max_chunk_chars", int, 80, 2000),
+    ("tts.max_batch", int, 1, 64),
     ("check.max_wer", float, 0.0, 1.0),
     ("check.retries", int, 0, 10),
     ("audio.sentence_pause", float, 0.0, 5.0),

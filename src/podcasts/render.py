@@ -26,71 +26,145 @@ def _write_atomic(path: Path, data: bytes | str) -> None:
     tmp.replace(path)
 
 
-def render_chunk(lesson: Lesson, p: Plan, step: Step, ref_wav: Path, cache: Path, tmp_dir: Path, log,
-                 info: dict | None = None, on_retry=None) -> Path:
-    """Produce one planned chunk (or reuse the cache), retrying with new seeds until Whisper agrees.
+def render_chunks(lesson: Lesson, p: Plan, steps: list[Step], ref_wav: Path, cache: Path, tmp_dir: Path, log,
+                  on_retry=None, on_done=None, on_start=None) -> dict[str, Path]:
+    """Produce the planned chunks of one lesson (or reuse the cache) in rounds.
 
-    The chunk is stored under `step.key` only, which the plan computed from the same voice bytes
-    `ref_wav` holds. A stored chunk is never rewritten. `info["cached"]` tells whether the cache was used;
-    `on_retry(attempt, wer)` is called each time a try misses the WER target and another one follows.
+    The missing chunks are sorted by text length and synthesized in batches of up to `tts.max_batch`. Every try
+    gets the Whisper and clean-ending check; chunks that fail (WER, cut-off end, token cap) form the next round,
+    up to `check.retries` more rounds, then the best try per chunk is kept. A chunk is stored under `step.key`
+    only, as soon as it is final; a stored chunk is never rewritten. `on_done(step, path, cached)` is called once
+    per distinct chunk when it is final; `on_retry(step, attempt, wer)` each time a try misses and another follows;
+    `on_start(step)` just before a chunk's first try. With `max_batch` 1 nothing is batched, so chunks go one after
+    the other in plan order, each through all its tries, exactly as a single-chunk render always did.
     """
-    info = info if info is not None else {}
     chk = lesson.config.get("check", {})
-    key, text = step.key, step.text
-    out = cache / f"{key}.wav"
-    info["cached"] = out.exists()
-    if out.exists():
-        return out
-
+    tts = lesson.config["tts"]
     stt_model = chk.get("stt_model", DEFAULT_STT)
     max_wer = float(chk.get("max_wer", 0.12))
     retries = int(chk.get("retries", 2))
-    engine = engine_for(lesson.config["tts"])
+    max_batch = max(1, int(tts.get("max_batch", 1)))
+    out: dict[str, Path] = {}
+    pending: list[Step] = []
+    seen: set[str] = set()
+    for step in steps:
+        if step.key in seen:
+            continue
+        seen.add(step.key)
+        wav = cache / f"{step.key}.wav"
+        if wav.exists():
+            out[step.key] = wav
+            if on_done:
+                on_done(step, wav, True)
+        else:
+            pending.append(step)
+    if not pending:
+        return out
+
+    engine = engine_for(tts)
     voice = Voice(ref_wav, p.ref_text)
-    best: tuple[tuple, float, bool, Path] | None = None
-    cap_factor = 1
-    for attempt in range(retries + 1):
-        t0 = time.time()
-        got = engine.synthesize([text], voice, Settings(p.temperature, p.seed + attempt, p.language, cap_factor))
-        if len(got) != 1:
-            raise RuntimeError(f"engine returned {len(got)} results for 1 text")
-        audio, sr, hit_cap = got[0].audio, got[0].sample_rate, got[0].hit_cap
-        if not len(audio):
-            raise RuntimeError("TTS returned no audio")
-        cand = tmp_dir / f"{key}.try{attempt}.wav"
-        clean = not ends_voiced(audio, sr)  # judged on the raw output: trimming would hide a cut-off
-        write_wav(cand, finish_chunk(audio, sr), sr)
-        heard = transcribe(cand, stt_model) if max_wer < 1 else text
-        wer = word_error_rate(text, heard)
-        log(f"  chunk {key[:6]} try {attempt + 1}: {len(audio) / sr:4.1f}s audio in {time.time() - t0:4.1f}s, "
-            f"WER {wer:.2f}"
-            + ("" if clean else ", ends cut off") + (", hit the token cap" if hit_cap else ""))
-        over = wer > max_wer
-        clean = clean and not hit_cap  # a take stopped at the token cap is cut off, whatever its last samples are
-        # no cap hit + meets WER + clean end, then meets WER, then lowest WER
-        rank = (hit_cap, over, False if over else not clean, wer)
-        if best is None or rank < best[0]:
-            best = (rank, wer, clean, cand)
-        if hit_cap:
-            cap_factor *= CAP_RAISE  # the retry gets a higher cap
-        if not over and clean:
-            break
-        if over:
-            log(f"    heard: {heard[:160]}")
-        if on_retry and attempt < retries:
-            on_retry(attempt + 1, wer)
-    assert best is not None
+    best: dict[str, tuple[tuple, float, bool, Path]] = {}  # key -> (rank, wer, clean, wav)
+    cap_factor = {s.key: 1 for s in pending}
+
+    def commit(step: Step) -> None:
+        out[step.key] = _commit(step, best[step.key], cache, tmp_dir)
+        if on_done:
+            on_done(step, out[step.key], False)
+
+    def run_rounds(pending: list[Step]) -> None:
+        for attempt in range(retries + 1):
+            failed: list[Step] = []
+            # a batch shares its settings, so chunks with a raised cap batch among themselves; within one, by length
+            order = sorted(pending, key=lambda s: (cap_factor[s.key], len(s.text)))
+            batches: list[list[Step]] = []
+            for step in order:
+                if batches and len(batches[-1]) < max_batch and cap_factor[batches[-1][0].key] == cap_factor[step.key]:
+                    batches[-1].append(step)
+                else:
+                    batches.append([step])
+            for batch in batches:
+                if attempt == 0 and on_start:
+                    for step in batch:
+                        on_start(step)
+                t0 = time.time()
+                got = engine.synthesize([s.text for s in batch], voice,
+                                        Settings(p.temperature, p.seed + attempt, p.language, cap_factor[batch[0].key]))
+                if len(got) != len(batch):
+                    raise RuntimeError(f"engine returned {len(got)} results for {len(batch)} texts")
+                took = time.time() - t0
+                for step, res in zip(batch, got):
+                    key, text = step.key, step.text
+                    audio, sr, hit_cap = res.audio, res.sample_rate, res.hit_cap
+                    if not len(audio):
+                        raise RuntimeError("TTS returned no audio")
+                    cand = tmp_dir / f"{key}.try{attempt}.wav"
+                    clean = not ends_voiced(audio, sr)  # judged on the raw output: trimming would hide a cut-off
+                    write_wav(cand, finish_chunk(audio, sr), sr)
+                    heard = transcribe(cand, stt_model) if max_wer < 1 else text
+                    wer = word_error_rate(text, heard)
+                    log(f"  chunk {key[:6]} try {attempt + 1}: {len(audio) / sr:4.1f}s audio in {took:4.1f}s"
+                        + (f" (batch of {len(batch)})" if len(batch) > 1 else "") + f", WER {wer:.2f}"
+                        + ("" if clean else ", ends cut off") + (", hit the token cap" if hit_cap else ""))
+                    over = wer > max_wer
+                    clean = clean and not hit_cap  # a take stopped at the token cap is cut off, whatever its last samples are
+                    # no cap hit + meets WER + clean end, then meets WER, then lowest WER
+                    rank = (hit_cap, over, False if over else not clean, wer)
+                    if key not in best or rank < best[key][0]:
+                        best[key] = (rank, wer, clean, cand)
+                    if hit_cap:
+                        cap_factor[key] *= CAP_RAISE  # the retry gets a higher cap
+                    if not over and clean:
+                        commit(step)
+                        continue
+                    if over:
+                        log(f"    heard: {heard[:160]}")
+                    if attempt < retries:
+                        failed.append(step)
+                        if on_retry:
+                            on_retry(step, attempt + 1, wer)
+                        continue
+                    _, best_wer, best_clean, _ = best[key]
+                    if best_wer > max_wer:
+                        log(f"  ! chunk {key[:6]} still at WER {best_wer:.2f} after {retries + 1} tries; keeping the best")
+                    elif not best_clean:
+                        log(f"  ! chunk {key[:6]} still ends cut off after {retries + 1} tries; keeping the best")
+                    commit(step)
+            pending = failed
+            if not pending:
+                break
+
+    # no batching at max_batch 1: one chunk after the other, plan order, all its tries
+    for wave in ([[s] for s in pending] if max_batch == 1 else [pending]):
+        run_rounds(wave)
+    return out
+
+
+def _commit(step: Step, best: tuple, cache: Path, tmp_dir: Path) -> Path:
     _, best_wer, best_clean, best_path = best
-    if best_wer > max_wer:
-        log(f"  ! chunk {key[:6]} still at WER {best_wer:.2f} after {retries + 1} tries; keeping the best")
-    elif not best_clean:
-        log(f"  ! chunk {key[:6]} still ends cut off after {retries + 1} tries; keeping the best")
+    key = step.key
     cache.mkdir(parents=True, exist_ok=True)
-    _write_atomic(cache / f"{key}.json", json.dumps({"text": text, "wer": round(best_wer, 3), "clean_end": best_clean}))
+    _write_atomic(cache / f"{key}.json",
+                  json.dumps({"text": step.text, "wer": round(best_wer, 3), "clean_end": best_clean}))
+    out = cache / f"{key}.wav"
     best_path.replace(out)  # the wav appears last: a cached wav always has its json
     for leftover in tmp_dir.glob(f"{key}.try*.wav"):
         leftover.unlink()
     return out
+
+
+def render_chunk(lesson: Lesson, p: Plan, step: Step, ref_wav: Path, cache: Path, tmp_dir: Path, log,
+                 info: dict | None = None, on_retry=None) -> Path:
+    """One planned chunk (or the cache) through `render_chunks`. `info["cached"]` tells whether the cache was used;
+    `on_retry(attempt, wer)` is called each time a try misses the WER target and another one follows."""
+    info = info if info is not None else {}
+
+    def done(st, path, cached):
+        info["cached"] = cached
+
+    got = render_chunks(lesson, p, [step], ref_wav, cache, tmp_dir, log,
+                        on_retry=(lambda st, attempt, wer: on_retry(attempt, wer)) if on_retry else None,
+                        on_done=done)
+    return got[step.key]
 
 
 @dataclass
@@ -151,23 +225,33 @@ def render_lesson(lesson: Lesson, log=print, emit=None) -> Path:
     speech = p.chunks
     log(f"{sum(s.kind == 'chapter' for s in p.steps)} sections, {len(speech)} chunks")
     emit("lesson_start", lesson=lid, total_chunks=len(speech))
+    sections: dict[str, str] = {}  # chunk key -> its section title
+    positions: dict[str, list[int]] = {}  # chunk key -> its positions in plan order (a text can repeat)
     section = ""
+    n = 0
+    for step in p.steps:
+        if step.kind == "chapter":
+            section = step.title
+        elif step.kind == "speech":
+            n += 1
+            sections.setdefault(step.key, section)
+            positions.setdefault(step.key, []).append(n)
     committed = 0
     try:
-        for step in p.steps:
-            if step.kind == "chapter":
-                section = step.title
-            elif step.kind == "speech":
-                index = committed + 1  # position: chunks are rendered in plan order today
-                log(f"chunk {index}/{len(speech)} [{section}]")
-                info: dict = {}
-                wav = render_chunk(lesson, p, step, ref_wav, cache, tmp_dir, log, info,
-                                   on_retry=lambda attempt, wer, n=index: emit(
-                                       "retry", lesson=lid, index=n, attempt=attempt, wer=round(wer, 3)))
+        def done(step: Step, wav: Path, cached: bool) -> None:
+            nonlocal committed
+            samples, chunk_sr = read_wav(wav)
+            for index in positions[step.key]:
                 committed += 1
-                samples, chunk_sr = read_wav(wav)
-                emit("chunk", lesson=lid, index=index, committed=committed, total=len(speech),
-                     cached=info["cached"], section=section, seconds_audio=round(len(samples) / chunk_sr, 2))
+                emit("chunk", lesson=lid, index=index, committed=committed, total=len(speech), cached=cached,
+                     section=sections[step.key], seconds_audio=round(len(samples) / chunk_sr, 2))
+
+        def start(step: Step) -> None:
+            log(f"chunk {positions[step.key][0]}/{len(speech)} [{sections[step.key]}]")
+
+        render_chunks(lesson, p, speech, ref_wav, cache, tmp_dir, log, on_done=done, on_start=start,
+                      on_retry=lambda step, attempt, wer: emit(
+                          "retry", lesson=lid, index=positions[step.key][0], attempt=attempt, wer=round(wer, 3)))
 
         asm = assemble(p, cache)
         full = tmp_dir / f"{lesson.key}.{p.plan12}.full.wav"

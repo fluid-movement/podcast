@@ -119,6 +119,7 @@ FEED_ONLY_CHANGES = {
     "episode": lambda r: _edit_notes(r, "episode: 1", "episode: 7"),
     "description": lambda r: _edit_notes(r, "episode: 1\n", "episode: 1\ndescription: New text\n"),
     "audio.artist": _set("audio.artist", "Someone else"),
+    "tts.max_batch": _set("tts.max_batch", 4),  # batching never changes a chunk key
     "check.max_wer": _set("check.max_wer", 0.3),
     "check.retries": _set("check.retries", 5),
     "check.stt_model": _set("check.stt_model", "other/whisper"),

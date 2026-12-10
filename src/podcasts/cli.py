@@ -289,6 +289,12 @@ def render(paths: Paths = None,
     except RenderBusy as e:
         typer.secho(f"error: {e}", fg="red", err=True)
         raise typer.Exit(1)
+    # a render that held the lock while this one waited may have finished some of these
+    todo = [lesson for lesson in todo if force or lesson_status(lesson)["state"] != "done"]
+    if not todo:
+        release()
+        print("everything is up to date", file=sys.stderr if progress_json else sys.stdout)
+        return
     empty_tmp(todo[0].root)  # holding the lock: nothing else writes there, leftovers are from a dead render
     job = RenderLog(todo[0].root, [lesson.key for lesson in todo])
 

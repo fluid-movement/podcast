@@ -6,6 +6,7 @@ tts:
   model: mlx-community/Qwen3-TTS-12Hz-1.7B-Base-bf16   # voice cloning from the reference clip
   temperature: 0.8
   seed: 7
+  max_batch: 1                        # chunks of one lesson synthesized together; podcast bench finds the best
   max_chunk_chars: 450                # longer paragraphs are split at sentence ends
 
 check:                                # re-render chunks whose transcript doesn't match
