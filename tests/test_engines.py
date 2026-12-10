@@ -302,3 +302,21 @@ def test_preview_key_is_the_chunk_key_and_it_refuses_while_a_render_runs(project
     key = chunk_key(fake_engine.identity(), b"wav-one", "Reference text.", "Hello there.", 0.8, 7, "English")
     assert Path(res.stdout.strip()).name == f"v1-{key[:12]}.wav"
     assert jobs.holder() is None  # the preview let go of the lock
+
+
+def test_preview_refuses_at_once_behind_a_waiter_and_does_not_queue(project, fake_engine):
+    import fcntl
+    import os
+
+    fake_engine.behavior = lambda *a: (tone(24000), 24000)
+    qdir = jobs.queue_dir()
+    qdir.mkdir(parents=True, exist_ok=True)
+    with open(qdir / f"1-{os.getpid()}.json", "w") as reg:  # a live waiter: its file is flocked
+        fcntl.flock(reg, fcntl.LOCK_EX)
+        reg.write(json.dumps({"pid": os.getpid(), "lessons": ["es-09-w"]}))
+        reg.flush()
+        assert jobs.holder() is None  # the lock itself is free
+        res = runner.invoke(app, ["preview", "v1", "--text", "Hello there."])
+        assert res.exit_code == 1 and "render is running" in res.output and "es-09-w" in res.output
+        assert fake_engine.calls == [] and jobs.holder() is None
+        assert [p.name for p in qdir.glob("*")] == [f"1-{os.getpid()}.json"]  # the preview registered nothing

@@ -336,3 +336,24 @@ def test_same_file_name_in_two_series_is_told_apart_by_id(project, monkeypatch, 
     events = [json.loads(ln) for ln in (project / "cache" / "render.log").read_text().splitlines()]
     assert events[0]["lessons"] == ["s-01-a", "t-01-a"]
     assert {e["lesson"] for e in events if e["event"] == "chunk"} == {"s-01-a", "t-01-a"}
+
+
+def test_try_acquire_takes_a_free_lock_and_refuses_a_held_one_without_waiting(project):
+    jobs_mod.try_acquire(["s-a"])
+    assert jobs_mod.holder()["lessons"] == ["s-a"]
+    jobs_mod.release()
+    assert jobs_mod.holder() is None
+    other = subprocess.Popen([sys.executable, "-c", (
+        "import fcntl,sys,time;f=open(sys.argv[1],'a+');fcntl.flock(f,fcntl.LOCK_EX);"
+        "f.truncate(0);f.write('{\"pid\":1,\"lessons\":[\"s-held\"]}');f.flush();print('x',flush=True);time.sleep(30)"),
+        str(jobs_mod.lock_path())], stdout=subprocess.PIPE, text=True)
+    try:
+        other.stdout.readline()
+        start = time.time()
+        with pytest.raises(jobs_mod.RenderBusy) as e:
+            jobs_mod.try_acquire(["preview v"])
+        assert e.value.lessons == ["s-held"] and time.time() - start < 2
+        assert not list(jobs_mod.queue_dir().glob("*"))  # it did not queue
+    finally:
+        other.kill()
+        other.wait()
