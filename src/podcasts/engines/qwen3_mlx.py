@@ -77,11 +77,14 @@ class _CapTokenizer:
 
     def __init__(self, tokenizer, factor: int):
         self._tok, self._factor = tokenizer, factor
+        self.lengths: dict[str, int] = {}  # text -> the length batch_generate was shown: what its cap used
 
     def encode(self, *args, **kwargs):
         ids = self._tok.encode(*args, **kwargs)
         if sys._getframe(1).f_code.co_name == "batch_generate":
-            return list(ids) * self._factor
+            ids = list(ids) * self._factor
+            if args and isinstance(args[0], str):
+                self.lengths[args[0]] = len(ids)
         return ids
 
     def __getattr__(self, name):
@@ -135,11 +138,9 @@ class Qwen3MlxEngine(Engine):
     def synthesize(self, texts: list[str], voice: Voice, settings: Settings) -> list[Result]:
         model = _model(str(self.snapshot()))
         real = model.tokenizer
-        caps = [min(MAX_TOKENS, max(MIN_CAP, TOKENS_PER_TEXT_TOKEN * len(real.encode(t)) * settings.cap_factor))
-                for t in texts]
         _seed(settings.seed)  # nominal: batch_generate cannot seed items
-        if settings.cap_factor != 1:
-            model.tokenizer = _CapTokenizer(real, settings.cap_factor)
+        proxy = _CapTokenizer(real, settings.cap_factor)
+        model.tokenizer = proxy
         rows = {}
         try:
             for res in model.batch_generate(texts=texts, ref_audio=str(voice.wav), ref_text=voice.text,
@@ -149,7 +150,11 @@ class Qwen3MlxEngine(Engine):
         finally:
             model.tokenizer = real
         out = []
-        for i, cap in enumerate(caps):
+        for i, text in enumerate(texts):
+            # The cap the library applied is the one its encode call saw. If the proxy was never consulted,
+            # assume the unscaled cap: a broken proxy then over-reports hit_cap and never hides truncation.
+            n = proxy.lengths.get(text, len(real.encode(text)))
+            cap = min(MAX_TOKENS, max(MIN_CAP, TOKENS_PER_TEXT_TOKEN * n))
             res = rows.get(i)
             if res is None:
                 raise RuntimeError("TTS returned no audio")

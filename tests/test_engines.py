@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import tomllib
 from pathlib import Path
@@ -177,7 +178,7 @@ class FakeModel:
         self._prepare(texts)
         caps = [min(max_tokens, max(75, len(self.tokenizer.encode(t)) * 6)) for t in texts]
         for i in reversed(range(len(texts))):  # out of order on purpose: results carry sequence_idx
-            wanted = 1000 if "SLOW" in texts[i] else 10  # a slow take wants more tokens than the cap allows
+            wanted = 1000 if "SLOW" in texts[i] else 200 if "MID" in texts[i] else 10  # a slow take wants more tokens than the cap allows
             yield SimpleNamespace(audio=np.full(100 + i, 0.1, dtype=np.float32), sequence_idx=i,
                                   sample_rate=24000, token_count=min(wanted, caps[i]))
 
@@ -214,15 +215,23 @@ def test_adapter_reports_the_item_that_reached_the_token_cap(model):
     assert [r.hit_cap for r in res] == [False, True, False]
 
 
-def test_adapter_raises_the_cap_without_touching_the_prompt_encoding(model):
+def test_adapter_raises_the_cap_the_library_applies(model):
     engine = qwen3_mlx.Qwen3MlxEngine("m")
-    text = "SLOW " * 20  # 20 tokens: cap 120; the take wants 1000
+    text = "MID " * 20  # 20 tokens: cap 120 at factor 1, 240 at factor 2; the take wants 200
     assert engine.synthesize([text], VOICE, Settings(0.8, 7, "English"))[0].hit_cap
     model.prepared_lengths.clear()
-    raised = engine.synthesize([text], VOICE, Settings(0.8, 7, "English", cap_factor=100))
-    assert not raised[0].hit_cap  # cap 12000 > 8192 ceiling: the take stops at the ceiling...
-    assert model.prepared_lengths == [20]  # ...and the prompt saw the real token count
+    raised = engine.synthesize([text], VOICE, Settings(0.8, 7, "English", cap_factor=2))
+    assert not raised[0].hit_cap
+    assert model.prepared_lengths == [20]  # the prompt saw the real token count
     assert isinstance(model.tokenizer, FakeTokenizer)  # the real tokenizer is back afterwards
+
+
+def test_pinned_library_still_computes_its_row_cap_from_encode_lengths():
+    pytest.importorskip("mlx_audio")
+    from mlx_audio.tts.models.qwen3_tts.qwen3_tts import Model
+
+    src = inspect.getsource(Model.batch_generate)
+    assert "max(75, len(self.tokenizer.encode(text)) * 6)" in src  # what _CapTokenizer relies on
 
 
 def test_adapter_loads_the_model_from_the_local_snapshot_only(monkeypatch):
