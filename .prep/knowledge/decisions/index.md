@@ -112,3 +112,10 @@
 * [Upload headers and prune](/decisions/01M9AEX6W5J1XDXRCF7GX1GYJY.md) - The page is PUT with `always=True`, `Cache-Control: no-cache` and `Content-Type: text/html; charset=utf-8`.
 * [Existing tests adjusted](/decisions/01M9AEX6W64011RPGN7KQFBBC3.md) - Because the page is a new bucket object and a new rclone call: - Expected file sets, rclone call sequences and the last call of the S3 fake test now include `index.html`.
 * [Publish notifies Google's WebSub hub; a failed notification only warns](/decisions/01M9AGY1DBFQHS2SC5S25ZN6JR.md) - User wants feed changes to reach Pocket Casts as soon as possible; it polls low-follower feeds rarely and supports WebSub with Google's hub. The feed names https://pubsubhubbub.appspot.com/ and publish pings it after feed.xml and index.html are live. The ping cannot undo a completed upload, so failure is a warning, not an error. Podcasting via Podping was ruled out: it needs a Hive account.
+* [Trim API and thresholds](/decisions/01M9FDA47QXV44553033AQH430.md) - `trim_silence(samples, sr, keep_ms=None, head_ms=70, tail_ms=200, rel_db=-40, floor=0.002)`.
+* [Fades and the shared finish step](/decisions/01M9FDA47RKH5SY4PKG4C2CWS1.md) - `apply_fades` uses a raised cosine, 10 ms in and 40 ms out.
+* [Truncation detector](/decisions/01M9FDA47S8RXHVD0S7SP8785E.md) - `ends_voiced` compares the RMS of the last 35 ms of the raw output with the peak frame RMS, at -30 dB (floor 0.002).
+* [Best-try ranking](/decisions/01M9FDA47TMQ3Q5JN076A7582Z.md) - The rank tuple is `(over_wer, unclean_if_meets_wer, wer)`.
+* [Number normalisation](/decisions/01M9FDA47V11MH46GGE69NDEJ0.md) - `_words` does the following: - It strips thousands commas in `400,000`.
+* [Processing version in plan keys](/decisions/01M9FDA47W72FCGPC98SFGXJK1.md) - `CHUNK_PROCESSING = "2"` is appended to `chunk_key`.
+* [Test fakes now end cleanly](/decisions/01M9FDA47W82GRD6G83GC2MZ26.md) - The old fakes returned a sine that stops while still loud.

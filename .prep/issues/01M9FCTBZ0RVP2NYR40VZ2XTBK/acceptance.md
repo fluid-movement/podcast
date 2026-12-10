@@ -1,0 +1,8 @@
+- [x] trim_silence decides silence relative to the chunk's peak frame RMS (with an absolute floor), keeps a tail margin of about 200 ms and a head margin of 60-80 ms; a synthetic signal with a quiet decaying tail keeps that tail
+- [x] Every synthesised chunk (render and voice preview) gets a short fade-in (~10 ms) and fade-out (~30-50 ms) after trimming; the first and last samples of a written chunk are near zero
+- [x] render_chunk treats a raw TTS output whose final ~30-40 ms is still voiced (relative to its peak) as a failed try and retries with the next seed; when all tries fail it keeps the best try by the stated preference and logs it
+- [x] word_error_rate counts spelled-out English numbers and their digit forms as equal (e.g. 'sixty four' vs '64', 'four hundred thousand' vs '400 000', 'B M twenty five' vs 'BM25'), while genuinely different or missing words still count as errors
+- [x] chunk_key includes a post-processing version, so chunks cached before this change are not reused; existing tests updated accordingly
+- [x] Voice reference trimming in voices.py still works and its tests pass
+- [x] Tests use only synthetic signals and fakes (no real TTS, Whisper or network); each new test was shown to fail against reverted or mutated code, and the report names the mutation
+- [x] Full checks pass and uv run pytest stays at or under 60 s
