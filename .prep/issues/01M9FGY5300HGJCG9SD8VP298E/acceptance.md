@@ -1,0 +1,4 @@
+- [ ] two renders started back to back (fake engine, PODCAST_RENDER_INLINE) run one after the other in start order; a third waiter killed with SIGKILL does not block the queue; mutation: taking the newest waiter first fails a test
+- [ ] cancel with a running render and two waiters leaves no render or waiter process and no queue file within seconds; mutation: cancel skipping waiters fails a test
+- [ ] jobs --json lists waiting lessons with state waiting; the TUI starts a render while one runs and shows it waiting (Go test with the fake CLI)
+- [ ] a waiting render's exit code reflects its own lessons' outcome

@@ -1,0 +1,3 @@
+Files: src/podcasts/cli.py (new command), src/podcasts/render.py (reuse the batch round and check). Agents never run it for real (it runs TTS); tests use the fake engine. README: document running bench and setting tts.max_batch.
+Design (read first): /Users/andre/coding/apps/podcasts/.prep/local/design/parallel-render/proposal-r3.md (final), /Users/andre/coding/apps/podcasts/.prep/local/design/parallel-render/requirements.md, /Users/andre/coding/apps/podcasts/.prep/local/design/parallel-render/findings.md (absolute paths; .prep/local is not visible from worktrees, read it from these paths).
+Rules: tests use fakes only (no real TTS, Whisper, claude -p or network); uv run pytest stays at or under 60 s; generated data (cache/, episodes/, lessons/) is not touched.

@@ -1,0 +1,3 @@
+- [ ] with a fake engine, bench prints one row per batch size with the listed measures and writes nothing to cache/chunks; mutation: writing to the chunk cache fails a test
+- [ ] bench refuses with a clear message while the render lock is held
+- [ ] README documents bench and how to set tts.max_batch from it
