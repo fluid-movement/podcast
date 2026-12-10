@@ -282,13 +282,26 @@ def render(paths: Paths = None,
     if not os.environ.get("PODCAST_RENDER_INLINE") and os.getsid(0) != os.getpid():
         raise typer.Exit(_render_in_own_session())
 
-    from .jobs import RenderBusy, RenderLog, acquire, empty_tmp, release
+    from .jobs import RenderLog, acquire, empty_tmp, leave_queue, release
+
+    keys = [lesson.key for lesson in todo]
+
+    def queued(running: list[str]) -> None:
+        print(f"waiting for the running render ({', '.join(running) or '?'}); queued: {', '.join(keys)}",
+              file=sys.stderr, flush=True)
+        if progress_json:
+            print(json.dumps({"event": "queued", "lessons": keys, "running": running}), flush=True)
+
+    def leave(signum, frame):  # cancelled while waiting: leave the queue
+        leave_queue()
+        os._exit(128 + signum)
 
     try:
-        acquire([lesson.key for lesson in todo])
-    except RenderBusy as e:
-        typer.secho(f"error: {e}", fg="red", err=True)
-        raise typer.Exit(1)
+        signal.signal(signal.SIGTERM, leave)
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    except ValueError:  # not the main thread
+        pass
+    acquire(keys, on_queued=queued)
     # a render that held the lock while this one waited may have finished some of these
     todo = [lesson for lesson in todo if force or lesson_status(lesson)["state"] != "done"]
     if not todo:
@@ -409,17 +422,19 @@ def publish(as_json: Annotated[bool, typer.Option("--json")] = False,
 @_clean_errors
 def jobs(as_json: Annotated[bool, typer.Option("--json")] = False):
     """Show the running render (from the render lock and its log), or the last one, with progress, ETA and log tail."""
-    from .jobs import current_job
+    from .jobs import current_job, waiting_jobs
 
     job = current_job(find_root(Path.cwd()))
-    rows = [job] if job else []
+    rows = waiting_jobs()
+    if job:
+        rows = [job, *rows] if job["state"] == "running" else [*rows, job]
     if as_json:
         print(json.dumps(rows, indent=2))
         return
     if not rows:
         print("no render")
     for r in rows:
-        colors = {"running": "yellow", "done": "green"}
+        colors = {"running": "yellow", "waiting": "cyan", "done": "green"}
         eta = f"  eta {r['eta_seconds'] // 60}m{r['eta_seconds'] % 60:02d}s" if r["eta_seconds"] is not None else ""
         typer.secho(f"{r['state']:<9}", fg=colors.get(r["state"], "red"), nl=False)
         print(f" pid {r['pid']}  {r['lesson'] or ','.join(r['lessons'])}  {r['done']}/{r['total']}"
@@ -431,7 +446,7 @@ def jobs(as_json: Annotated[bool, typer.Option("--json")] = False):
 @app.command()
 @_clean_errors
 def cancel():
-    """Stop the running render (however it was started), with its child processes. Does nothing if none runs."""
+    """Stop every waiting render, then the running one (however started), with child processes. Does nothing if none."""
     from .jobs import cancel_render
 
     if not cancel_render():

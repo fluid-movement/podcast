@@ -296,10 +296,10 @@ def preview_voice(root: Path, voice: str, text: str | None = None) -> Path:
     out = root / cfg.get("build_dir", "build") / "previews" / f"{voice}-{key[:12]}.wav"
     if out.exists():
         return out
-    from .jobs import RenderBusy, acquire, release
+    from .jobs import RenderBusy, release, try_acquire
 
     try:
-        acquire([f"preview {voice}"])  # one model per machine: a running render keeps it
+        try_acquire([f"preview {voice}"])  # one model per machine: a running render keeps it
     except RenderBusy as e:
         raise RuntimeError(f"a render is running ({', '.join(e.lessons) or '?'}); the TTS model is in use, "
                            "try the preview when it has finished") from e

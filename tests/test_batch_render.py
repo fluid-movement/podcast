@@ -72,11 +72,11 @@ def test_a_lesson_that_became_done_while_waiting_is_not_rendered_again(project, 
     monkeypatch.setattr(render_mod, "_encode", lambda wav, out, *a, **k: (encoded.append(out), out.write_bytes(b"mp3")))
     real_acquire = jobs.acquire
 
-    def acquire_after_a_rival_rendered(keys):
-        real_acquire(keys)  # the lock is ours now; the render that held it meanwhile finished this lesson
+    def acquire_after_a_rival_rendered(keys, **kw):
+        real_acquire(keys, **kw)  # the lock is ours now; the render that held it meanwhile finished this lesson
         jobs.release()
         render_mod.render_lesson(_lesson(project), log=lambda m: None)
-        real_acquire(keys)
+        real_acquire(keys, **kw)
 
     monkeypatch.setattr(jobs, "acquire", acquire_after_a_rival_rendered)
     assert lesson_status(_lesson(project))["state"] != "done"
