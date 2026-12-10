@@ -57,6 +57,14 @@ def holder() -> dict | None:
         return None  # got it, so nobody held it (released again when f closes)
 
 
+class RenderBusy(RuntimeError):
+    """try_acquire found the lock held or renders waiting; `lessons` names them."""
+
+    def __init__(self, lessons: list[str]):
+        super().__init__(f"render running: {', '.join(lessons) or '?'}")
+        self.lessons = lessons
+
+
 def queue_dir() -> Path:
     return lock_path().parent / "queue"  # beside the lock: ~/.cache/podcast/queue, or next to PODCAST_RENDER_LOCK
 
@@ -106,6 +114,26 @@ def _take(f, lessons: list[str]) -> None:
     f.write(json.dumps({"pid": os.getpid(), "lessons": lessons}))
     f.flush()
     _held = f
+
+
+def try_acquire(lessons: list[str]) -> None:
+    """Take the render lock without waiting or queueing, or raise RenderBusy naming the running (else waiting) lessons.
+
+    Waiters count as busy: a caller that must not wait (a voice preview) must not jump the queue either.
+    """
+    path = lock_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    f = open(path, "a+")
+    for attempt in range(3):  # a status probe holds the lock for an instant
+        ws = waiters()
+        if not ws and _try_lock(f):
+            return _take(f, lessons)
+        if attempt == 2:
+            names = (_read_holder(f).get("lessons") if holder() is not None else None) or \
+                [x for w in ws for x in w.get("lessons") or []]
+            f.close()
+            raise RenderBusy(names)
+        time.sleep(0.1)
 
 
 def acquire(lessons: list[str], on_queued=None) -> None:
