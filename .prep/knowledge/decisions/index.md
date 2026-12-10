@@ -165,3 +165,4 @@
 * [Refuses like preview, without queueing](/decisions/01M9FJXGW4JAWB3XWPAGZ18KBB.md) - Bench takes the lock with `jobs.try_acquire([f"bench {lesson.key}"])`, as the brief asked, and releases it in a `finally`.
 * [Peak memory](/decisions/01M9FJXGW5HVRFKPGWQ8XV4ERC.md) - It is `ru_maxrss` of the process: bytes on macOS, KB elsewhere.
 * [Output](/decisions/01M9FJXGW5NW6SAKBMCVY20V38.md) - The table goes to the real stdout, and model-loading noise goes to stderr through `_stdout_to_stderr`, as in `preview`.
+* [tts.max_batch is limited to 1-64](/decisions/01M9FM7B33Y841YQY83NR71H4G.md) - The user accepted the implementer's upper bound of 64 for tts.max_batch (validated in project.py); bench measures 1, 2, 4 and 8.
